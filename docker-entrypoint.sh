@@ -29,5 +29,5 @@ for extra in $(id -G); do
         *) groups="$groups,$extra" ;;
     esac
 done
-exec /usr/bin/setpriv --reuid 10001 --regid "$gid" --groups "$groups" \
+exec /bin/setpriv --reuid 10001 --regid "$gid" --groups "$groups" \
     --no-new-privs "$app" "$@"
