@@ -47,7 +47,7 @@ jobs:
             --mount "type=bind,src=$PWD/examples/pilot.json,dst=/config/pilot.json,readonly" \
             -v /state mediacave-release
 
-          curl --fail --silent --show-error --retry 5 --retry-connrefused \
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 \
             http://127.0.0.1:8090/msx/start.json | jq -e '.name == "BuiMediaCave"'
           curl --fail --silent --show-error --range 0-31 \
             http://127.0.0.1:8090/media/movie/two-tracks.mkv \
