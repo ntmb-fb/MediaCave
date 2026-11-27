@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="referrer" content="no-referrer">
+    <title>MediaCave VLC</title>
+    <script src="https://msx.benzac.de/js/tvx-plugin.min.js"></script>
+</head>
+<body>
+<script>
+(function () {
+    "use strict";
+
+    function Launcher() {
+        var pending = Object.create(null);
+
+        this.handleData = function (message) {
+            var data = message && message.data;
+            if (!data || !data.launch ||
+                    !/^\/msx\/vlc-result\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/.test(data.resultPath)) {
+                return;
+            }
+            pending[data.launch.id] = data.resultPath;
+            TVXInteractionPlugin.executeAction("system:tvx:launch:org.videolan.vlc", data.launch);
+        };
+
+        this.handleEvent = function (event) {
+            if (!event || event.event !== "app:result" || !pending[event.id]) {
+                return;
+            }
+            var path = pending[event.id];
+            delete pending[event.id];
+            if (event.code === -2) {
+                TVXInteractionPlugin.warn("Install VLC on the Shield to use Movies in VLC.");
+            } else if (event.code === -1 && event.extra) {
+                var request = new XMLHttpRequest();
+                request.open("POST", path, true);
+                request.setRequestHeader("Content-Type", "application/json");
+                request.onload = function () {
+                    if (request.status === 204) {
+                        TVXInteractionPlugin.executeAction("reload:content");
+                    } else {
+                        TVXInteractionPlugin.warn("MediaCave could not save the VLC position.");
+                    }
+                };
+                request.onerror = function () {
+                    TVXInteractionPlugin.warn("MediaCave could not save the VLC position.");
+                };
+                request.send(JSON.stringify(event));
+            }
+        };
+    }
+
+    TVXPluginTools.onReady(function () {
+        TVXInteractionPlugin.setupHandler(new Launcher());
+        TVXInteractionPlugin.init();
+    });
+}());
+</script>
+</body>
+</html>

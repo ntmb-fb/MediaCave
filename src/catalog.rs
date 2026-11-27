@@ -21,8 +21,18 @@ struct Manifest {
 struct MovieInput {
     file: PathBuf,
     poster: Option<PathBuf>,
+    #[serde(default)]
+    subtitles: Vec<SubtitleInput>,
     #[serde(flatten)]
     movie: Movie,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubtitleInput {
+    language: String,
+    label: String,
+    file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +60,12 @@ pub struct Movie {
 pub struct MovieFiles {
     pub video: PathBuf,
     pub poster: Option<PathBuf>,
+    pub subtitles: BTreeMap<String, Subtitle>,
+}
+
+pub struct Subtitle {
+    pub label: String,
+    pub file: PathBuf,
 }
 
 pub struct Photo {
@@ -117,7 +133,39 @@ impl Library {
                     path.display()
                 );
             }
-            movies.insert(id.clone(), MovieFiles { video, poster });
+            let mut subtitles = BTreeMap::new();
+            for track in item.subtitles {
+                ensure!(
+                    valid_id(&track.language) && !subtitles.contains_key(&track.language),
+                    "Invalid or duplicate subtitle language for movie {id}: {}",
+                    track.language
+                );
+                ensure!(
+                    !track.label.trim().is_empty() && !track.label.contains(':'),
+                    "Subtitle labels cannot be empty or contain a colon (movie {id})"
+                );
+                let file = media_path(&root, &track.file)?;
+                ensure!(
+                    file.is_file() && matches!(extension(&file).as_str(), "srt" | "vtt"),
+                    "Use an SRT or WebVTT file for movie {id}: {}",
+                    file.display()
+                );
+                subtitles.insert(
+                    track.language,
+                    Subtitle {
+                        label: track.label,
+                        file,
+                    },
+                );
+            }
+            movies.insert(
+                id.clone(),
+                MovieFiles {
+                    video,
+                    poster,
+                    subtitles,
+                },
+            );
             metadata.push(item.movie);
         }
         ensure!(

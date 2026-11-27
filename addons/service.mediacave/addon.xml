@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="service.mediacave" version="0.1.0" name="MediaCave Resume" provider-name="MediaCave">
+    <requires>
+        <import addon="xbmc.python" version="3.0.0"/>
+    </requires>
+    <extension point="xbmc.service" library="service.py"/>
+    <extension point="xbmc.addon.metadata">
+        <platform>all</platform>
+        <summary lang="en_GB">Share Kodi playback positions with MediaCave</summary>
+        <description lang="en_GB">Resume movies opened by MediaCave and report playback progress to the same server.</description>
+    </extension>
+</addon>

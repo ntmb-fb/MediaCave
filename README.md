@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.1.2" serve \
+  "$DOCKERHUB_NAME/mediacave:0.1.3" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -73,6 +73,16 @@ Use paths relative to `--media-dir`. Keep each movie ID stable across runs.
 Movie files can be MKV, MP4, M4V, or WebM.
 Albums use JPEG or PNG files directly inside the album directory.
 Optional movie fields include `year`, `runtime_minutes`, `overview`, `director`, `genres`, `cast`, and `poster`.
+For selectable text subtitles on the LG, add `subtitles` to the movie entry.
+Use one entry per language. Each file path is relative to `--media-dir`.
+
+```json
+"subtitles": [
+  { "language": "en", "label": "English", "file": "sample.en.srt" }
+]
+```
+
+Use UTF-8 SRT or WebVTT files. MediaCave serves both as WebVTT.
 
 ## Check the two TVs
 
@@ -81,9 +91,9 @@ Optional movie fields include `year`, `runtime_minutes`, `overview`, `director`,
 3. Enter the NAS address and port, such as `192.168.1.20:8090`.
    Leave the HTTPS lock off for the HTTP example.
 4. Play **Baseline** on each TV. Seek forward and check for picture and sound.
-5. Play **Two Tracks** on both TVs. Check the Soundbar+ audio on the LG.
-   On the Shield, check whether the player lets you switch from Dolby Digital to DTS.
-   Check whether both clients show the embedded English subtitles.
+5. On the LG, open **Movies with Subtitles → Two Tracks**. Check the Soundbar+ audio.
+   Press **OK**, open the subtitle icon, and select **English**. The first caption starts at 0:03.
+   Use the updated sample catalog to make this menu available.
 6. Pause **Baseline** after 20 seconds. Return to the catalog and open it on the other TV.
    Confirm that it starts near the saved position.
    Repeat in the other direction.
@@ -95,6 +105,29 @@ Use an up-to-date Media Station X client. The current playback payload requires 
 A completed movie appears as watched and starts from the beginning on the next play.
 The client controls which audio and embedded subtitle tracks it can select.
 Opening the same movie on another device transfers progress tracking to that device.
+
+## Select tracks on the Shield
+
+Use **Movies in VLC** or **Movies in Kodi** from the Media Station X menu.
+Install the player you want on the Shield first. Use its audio and subtitle menus during playback.
+**Two Tracks** contains Dolby Digital 5.1, DTS 5.1, and an embedded English subtitle track.
+
+- **VLC.** Press **Back** to return to Media Station X and save your position.
+- **Kodi.** Install the MediaCave Resume add-on once. It reads the shared position when playback starts.
+  It saves progress during playback and when you stop or finish the movie.
+  In Kodi, use **Stop** before switching back to Media Station X.
+
+Download the Kodi add-on ZIP from the [MediaCave release](https://github.com/ntmb-fb/MediaCave/releases/tag/v0.1.3).
+
+Copy the ZIP to a folder Kodi can read. In Kodi, open **Add-ons → Install from zip file** and select it.
+Kodi may ask you to enable **Unknown sources** for the installation.
+
+To check shared resume, stop **Two Tracks** in VLC or Kodi at 0:20.
+Open it from **Movies with Subtitles** on the LG. It should resume near 0:20.
+Stop on the LG and check that the Shield resumes from the new position.
+
+The track menus use the original movie file. The LG subtitle player and VLC handoff load their scripts from Media Station X.
+The standard **Movies** menu uses the built-in MSX player.
 
 On the NAS, compare the idle process RSS with Jellyfin using the same measurement, for example
 `ps -o rss= -p PID` where the NAS supports that command.

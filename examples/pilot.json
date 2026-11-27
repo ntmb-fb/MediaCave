@@ -14,6 +14,7 @@
       "title": "Two Tracks",
       "file": "two-tracks.mkv",
       "poster": "Album/Color bars.jpg",
+      "subtitles": [{ "language": "en", "label": "English", "file": "sample.en.srt" }],
       "overview": "A test of Dolby Digital and DTS audio selection with embedded English subtitles.",
       "genres": ["Demo"],
       "runtime_minutes": 1

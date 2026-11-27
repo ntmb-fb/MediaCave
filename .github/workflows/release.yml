@@ -52,6 +52,7 @@ jobs:
           curl --fail --silent --show-error --range 0-31 \
             http://127.0.0.1:8090/media/movie/two-tracks.mkv \
             | cmp - <(head -c 32 "$fixtures/media/two-tracks.mkv")
+          curl -fsS http://127.0.0.1:8090/media/subtitle/two-tracks/en.vtt | head -n 1 | grep -Fx WEBVTT
 
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
             | docker exec -i mediacave-smoke bui-media-cave mcp --db /state/pilot.sqlite \
@@ -65,7 +66,11 @@ jobs:
           cp README.md dist/package/
           cp examples/pilot.json examples/make-pilot-media.sh dist/package/examples/
           tar -czf "dist/$archive" -C dist/package bui-media-cave README.md examples
-          (cd dist && sha256sum "$archive" > SHA256SUMS)
+          addon_version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("addons/service.mediacave/addon.xml").getroot().attrib["version"])')
+          addon="service.mediacave-$addon_version.zip"
+          (cd addons && zip -q "../dist/$addon" service.mediacave/{addon.xml,service.py})
+          unzip -t "dist/$addon"
+          (cd dist && sha256sum "$archive" "$addon" > SHA256SUMS)
 
       - name: Publish the GitHub release
         env:
@@ -73,7 +78,7 @@ jobs:
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" \
-              "dist/mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz" dist/SHA256SUMS \
+              "dist/mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz" dist/service.mediacave-*.zip dist/SHA256SUMS \
               --verify-tag --title "MediaCave $GITHUB_REF_NAME" --generate-notes
           fi
 
