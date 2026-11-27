@@ -42,25 +42,28 @@ pub(crate) async fn set_watched(
     Path((kind, id, value)): Path<(String, String, bool)>,
     Query(query): Query<WatchedQuery>,
 ) -> ApiResult<Json<Value>> {
-    if !matches!(kind.as_str(), "video" | "show") || (kind == "video" && query.season.is_some()) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let db = app.db.lock().unwrap();
-    let changed = db
-        .execute(
-            "INSERT INTO playback(profile,movie,position,watched,session)
+    tokio::task::block_in_place(|| {
+        if !matches!(kind.as_str(), "video" | "show") || (kind == "video" && query.season.is_some())
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let db = app.database();
+        let changed = db
+            .execute(
+                "INSERT INTO playback(profile,movie,position,watched,session)
          SELECT ?1,id,0,?2,'' FROM movies
          WHERE (?3='video' AND id=?4) OR
                (?3='show' AND json_extract(metadata,'$.series.show_id')=?4
                 AND (?5 IS NULL OR json_extract(metadata,'$.series.season')=?5))
          ON CONFLICT(profile,movie) DO UPDATE SET position=0,watched=excluded.watched,session=''",
-            rusqlite::params![app.profile, value, kind, id, query.season],
-        )
-        .map_err(internal)?;
-    if changed == 0 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    Ok(crate::tv::msx_action(json!({"action":"reload:content"})))
+                rusqlite::params![app.profile, value, kind, id, query.season],
+            )
+            .map_err(internal)?;
+        if changed == 0 {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(crate::tv::msx_action(json!({"action":"reload:content"})))
+    })
 }
 
 fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value {
@@ -112,63 +115,65 @@ pub(crate) async fn video(
     Path(id): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let files = movie_files(&app, &id)?;
-    let db = app.db.lock().unwrap();
-    let entry = catalog::entries(&db, &app.profile, Some(&id))
-        .map_err(internal)?
-        .pop()
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let label = if entry.playback.position_seconds >= 1.0 {
-        playback_footer(entry.playback.position_seconds, false, None)
-    } else {
-        "Play".to_owned()
-    };
-    let mut play = format!(
-        "execute:{}/msx/play/{id}?player={}",
-        app.base,
-        query.player.name()
-    );
-    if let Some(key) = query.subtitle.as_ref()
-        && files.sidecars.contains_key(key)
-    {
-        play.push_str(&format!("&subtitle={key}"));
-    }
-    let mut buttons = vec![
-        button(&label, "play-arrow", play, "0,5,4,1"),
-        button(
-            "Media info",
-            "info",
-            format!("content:{}/msx/media-info/{id}", app.base),
-            "4,5,4,1",
-        ),
-        button(
-            watched_label(entry.playback.watched),
-            "check",
-            watched_action(
-                &app.base,
-                &format!("video/{id}"),
-                entry.playback.watched,
-                None,
-            ),
-            "8,5,4,1",
-        ),
-    ];
-    if query.shield {
-        let mut launch = format!("execute:{}/msx/play/{id}?player=vlc", app.base);
-        if let Some(key) = &query.subtitle
+    tokio::task::block_in_place(|| {
+        let files = movie_files(&app, &id)?;
+        let db = app.database();
+        let entry = catalog::entries(&db, &app.profile, Some(&id))
+            .map_err(internal)?
+            .pop()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let label = if entry.playback.position_seconds >= 1.0 {
+            playback_footer(entry.playback.position_seconds, false, None)
+        } else {
+            "Play".to_owned()
+        };
+        let mut play = format!(
+            "execute:{}/msx/play/{id}?player={}",
+            app.base,
+            query.player.name()
+        );
+        if let Some(key) = query.subtitle.as_ref()
             && files.sidecars.contains_key(key)
         {
-            launch.push_str(&format!("&subtitle={key}"));
+            play.push_str(&format!("&subtitle={key}"));
         }
-        buttons.push(button("Play in VLC", "play-arrow", launch, "9,5,3,1"));
-        for (i, button) in buttons.iter_mut().enumerate() {
-            button["layout"] = json!(format!("{},5,3,1", i * 3));
+        let mut buttons = vec![
+            button(&label, "play-arrow", play, "0,5,4,1"),
+            button(
+                "Media info",
+                "info",
+                format!("content:{}/msx/media-info/{id}", app.base),
+                "4,5,4,1",
+            ),
+            button(
+                watched_label(entry.playback.watched),
+                "check",
+                watched_action(
+                    &app.base,
+                    &format!("video/{id}"),
+                    entry.playback.watched,
+                    None,
+                ),
+                "8,5,4,1",
+            ),
+        ];
+        if query.shield {
+            let mut launch = format!("execute:{}/msx/play/{id}?player=vlc", app.base);
+            if let Some(key) = &query.subtitle
+                && files.sidecars.contains_key(key)
+            {
+                launch.push_str(&format!("&subtitle={key}"));
+            }
+            buttons.push(button("Play in VLC", "play-arrow", launch, "9,5,3,1"));
+            for (i, button) in buttons.iter_mut().enumerate() {
+                button["layout"] = json!(format!("{},5,3,1", i * 3));
+            }
         }
-    }
-    let image = files
-        .poster
-        .map(|path| asset_url(&app, "poster", &id, &path));
-    Ok(Json(overview(&entry.movie, image, buttons)))
+        let image = files
+            .poster
+            .map(|path| asset_url(&app, "poster", &id, &path));
+        Ok(Json(overview(&entry.movie, image, buttons)))
+    })
 }
 
 pub(crate) async fn show(
@@ -176,49 +181,51 @@ pub(crate) async fn show(
     Path(id): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().unwrap();
-    let (data, poster): (String, bool) = db
-        .query_row(
-            "SELECT metadata,poster IS NOT NULL FROM shows WHERE id=?1",
-            [&id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let all_watched: bool = db
-        .query_row(
-            "SELECT coalesce(min(coalesce(p.watched,0)),0)
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let (data, poster): (String, bool) = db
+            .query_row(
+                "SELECT metadata,poster IS NOT NULL FROM shows WHERE id=?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let all_watched: bool = db
+            .query_row(
+                "SELECT coalesce(min(coalesce(p.watched,0)),0)
         FROM movies m LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
         WHERE json_extract(metadata,'$.series.show_id')=?2",
-            (&app.profile, &id),
-            |r| r.get(0),
-        )
-        .map_err(internal)?;
-    let info: Movie = serde_json::from_str(&data).map_err(internal)?;
-    let image = poster.then(|| format!("{}/media/show-poster/{id}", app.base));
-    Ok(Json(overview(
-        &info,
-        image,
-        vec![
-            button(
-                "Seasons",
-                "list",
-                format!(
-                    "content:{}/msx/show/{id}?player={}",
-                    app.base,
-                    query.navigation()
+                (&app.profile, &id),
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        let info: Movie = serde_json::from_str(&data).map_err(internal)?;
+        let image = poster.then(|| format!("{}/media/show-poster/{id}", app.base));
+        Ok(Json(overview(
+            &info,
+            image,
+            vec![
+                button(
+                    "Seasons",
+                    "list",
+                    format!(
+                        "content:{}/msx/show/{id}?player={}",
+                        app.base,
+                        query.navigation()
+                    ),
+                    "0,5,6,1",
                 ),
-                "0,5,6,1",
-            ),
-            button(
-                watched_label(all_watched),
-                "check",
-                watched_action(&app.base, &format!("show/{id}"), all_watched, None),
-                "6,5,6,1",
-            ),
-        ],
-    )))
+                button(
+                    watched_label(all_watched),
+                    "check",
+                    watched_action(&app.base, &format!("show/{id}"), all_watched, None),
+                    "6,5,6,1",
+                ),
+            ],
+        )))
+    })
 }
 
 pub(crate) async fn show_poster(
@@ -226,34 +233,30 @@ pub(crate) async fn show_poster(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    let relative: String = app
-        .db
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT poster FROM shows WHERE id=?1 AND poster IS NOT NULL",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let path = crate::importer::resolve(
-        app.series.as_ref().ok_or(StatusCode::NOT_FOUND)?,
-        std::path::Path::new(&relative),
-    )?;
+    let (relative, path) = tokio::task::block_in_place(|| -> ApiResult<_> {
+        let relative: String = app
+            .database()
+            .query_row(
+                "SELECT poster FROM shows WHERE id=?1 AND poster IS NOT NULL",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let path = crate::importer::resolve(
+            app.series.as_ref().ok_or(StatusCode::NOT_FOUND)?,
+            std::path::Path::new(&relative),
+        )?;
+        Ok((relative, path))
+    })?;
     serve_asset(&relative, &path, req).await
 }
 
 fn probe(path: PathBuf) -> anyhow::Result<Value> {
-    let output = Command::new("ffprobe").args(["-v","error","-show_entries",
+    crate::media_command::probe(Command::new("ffprobe").args(["-v","error","-show_entries",
         "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
-        "-of","json"]).arg(path).output()?;
-    anyhow::ensure!(
-        output.status.success(),
-        "FFprobe could not inspect this video"
-    );
-    Ok(serde_json::from_slice(&output.stdout)?)
+        "-of","json"]).arg(path))
 }
 
 fn language(code: &str) -> &str {
@@ -320,16 +323,21 @@ fn stream_text(s: &Value) -> Option<(&'static str, String)> {
 }
 
 pub(crate) async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let files = movie_files(&app, &id)?;
+    let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
     let name = files
         .video
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let info = tokio::task::spawn_blocking(move || probe(files.video))
-        .await
-        .map_err(internal)?;
+    static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = PROBES.acquire().await.map_err(internal)?;
+    let info = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        probe(files.video)
+    })
+    .await
+    .map_err(internal)?;
     let mut rows = vec![("File", name)];
     if let Ok(info) = info {
         if let Some(format) = info["format"]["format_name"].as_str() {

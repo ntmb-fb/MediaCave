@@ -75,9 +75,7 @@ fn folder_title(app: &Pilot, id: &str) -> ApiResult<String> {
         return Ok(root_title(id).into());
     }
     let (source, title): (String, String) = app
-        .db
-        .lock()
-        .unwrap()
+        .database()
         .query_row(
             "SELECT source,title FROM personal WHERE id=? AND kind='folder'",
             [id],
@@ -97,46 +95,47 @@ pub(crate) async fn folder(
     Path(id): Path<String>,
     Query(q): Query<Browse>,
 ) -> ApiResult<Json<Value>> {
-    let title = folder_title(&app, &id)?;
-    let db = app.db.lock().unwrap();
-    let mut stmt = db
-        .prepare(
-            "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0)
+    tokio::task::block_in_place(|| {
+        let title = folder_title(&app, &id)?;
+        let db = app.database();
+        let mut stmt = db
+            .prepare(
+                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0)
         FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
         ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE,i.id LIMIT 61 OFFSET ?3",
-        )
-        .map_err(internal)?;
-    let rows = stmt
-        .query_map(params![app.profile, id, q.offset], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, bool>(4)?,
-            ))
-        })
-        .map_err(internal)?;
-    let mut items = Vec::new();
-    if q.offset == 0
-        && db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM personal WHERE parent=? AND kind='image')",
-                [&id],
-                |r| r.get::<_, bool>(0),
             )
-            .map_err(internal)?
-    {
-        items.push(json!({"title":"Play slideshow","icon":"play-arrow","action":format!("slideshow:{}/msx/folder-slides/{id}",app.base)}));
-    }
-    for (n, row) in rows.enumerate() {
-        let (key, name, kind, pos, watched) = row.map_err(internal)?;
-        if n == 60 {
-            items.push(json!({"title":"Next page","icon":"arrow-forward","action":format!("content:{}/msx/folders/{id}?offset={}&shield={}",app.base,u64::from(q.offset)+60,q.shield)}));
-            break;
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map(params![app.profile, id, q.offset], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            })
+            .map_err(internal)?;
+        let mut items = Vec::new();
+        if q.offset == 0
+            && db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM personal WHERE parent=? AND kind='image')",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(internal)?
+        {
+            items.push(json!({"title":"Play slideshow","icon":"play-arrow","action":format!("slideshow:{}/msx/folder-slides/{id}",app.base)}));
         }
-        let thumb = format!("{}/media/album-preview/{key}/thumb.jpg", app.base);
-        items.push(match kind.as_str() {
+        for (n, row) in rows.enumerate() {
+            let (key, name, kind, pos, watched) = row.map_err(internal)?;
+            if n == 60 {
+                items.push(json!({"title":"Next page","icon":"arrow-forward","action":format!("content:{}/msx/folders/{id}?offset={}&shield={}",app.base,u64::from(q.offset)+60,q.shield)}));
+                break;
+            }
+            let thumb = format!("{}/media/album-preview/{key}/thumb.jpg", app.base);
+            items.push(match kind.as_str() {
             "folder"=>folder_tile(&app,&key,&name,q.shield),
             "clip"=>{
                 let mut tile=json!({"title":name,"image":thumb,"titleFooter":tv::playback_footer(pos,watched,None),
@@ -146,28 +145,29 @@ pub(crate) async fn folder(
             }
             _=>json!({"title":name,"image":thumb,"action":format!("image:{}/media/album-preview/{key}/view.jpg",app.base)})
         });
-    }
-    Ok(Json(page(&title, items)))
+        }
+        Ok(Json(page(&title, items)))
+    })
 }
 
 pub(crate) async fn slides(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let title = folder_title(&app, &id)?;
-    let db = app.db.lock().unwrap();
-    let mut stmt=db.prepare("SELECT id,title FROM personal WHERE parent=? AND kind='image' ORDER BY title COLLATE NOCASE,id").map_err(internal)?;
-    let items=stmt.query_map([id],|r| {
+    tokio::task::block_in_place(|| {
+        let title = folder_title(&app, &id)?;
+        let db = app.database();
+        let mut stmt=db.prepare("SELECT id,title FROM personal WHERE parent=? AND kind='image' ORDER BY title COLLATE NOCASE,id").map_err(internal)?;
+        let items=stmt.query_map([id],|r| {
         let key:String=r.get(0)?;
         Ok(json!({"imageLabel":r.get::<_,String>(1)?,"image":format!("{}/media/album-preview/{key}/view.jpg",app.base)}))
     }).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
-    Ok(Json(
-        json!({"type":"pages","headline":title,"template":{"type":"default","layout":"0,0,3,2","action":"image:context"},"items":items}),
-    ))
+        Ok(Json(
+            json!({"type":"pages","headline":title,"template":{"type":"default","layout":"0,0,3,2","action":"image:context"},"items":items}),
+        ))
+    })
 }
 
 fn original(app: &Pilot, id: &str) -> ApiResult<(PathBuf, String, String)> {
     let (source, relative, kind, stamp): (String, String, String, String) = app
-        .db
-        .lock()
-        .unwrap()
+        .database()
         .query_row(
             "SELECT source,path,kind,stamp FROM personal WHERE id=? AND kind!='folder'",
             [id],
@@ -202,11 +202,12 @@ pub(crate) fn clip(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFiles> {
 
 pub(crate) async fn cached_jpeg(
     cache: PathBuf,
+    slots: &'static Semaphore,
     render: impl FnOnce(&FsPath) -> anyhow::Result<()> + Send + 'static,
     req: Request,
 ) -> ApiResult<Response> {
-    if !cache.is_file() {
-        let permit = CONVERSIONS.acquire().await.map_err(internal)?;
+    if !tokio::fs::try_exists(&cache).await.map_err(internal)? {
+        let permit = slots.acquire().await.map_err(internal)?;
         let target = cache.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = permit;
@@ -234,7 +235,7 @@ pub(crate) async fn preview(
     Path((id, size)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult<Response> {
-    let (path, kind, stamp) = original(&app, &id)?;
+    let (path, kind, stamp) = tokio::task::block_in_place(|| original(&app, &id))?;
     let (w, h) = match size.as_str() {
         "thumb.jpg" => (360, 240),
         "view.jpg" if kind == "image" => (3840, 2160),
@@ -243,22 +244,25 @@ pub(crate) async fn preview(
     let cache = app.preview_cache.join(format!("{id}-{stamp}-{w}.jpg"));
     cached_jpeg(
         cache,
+        &CONVERSIONS,
         move |temp| {
-            let status = if kind == "clip" {
-                Command::new("ffmpeg")
-                    .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
-                    .arg(&path)
-                    .args([
-                        "-an",
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
-                        "-threads",
-                        "1",
-                    ])
-                    .arg(temp)
-                    .status()?
+            if kind == "clip" {
+                crate::media_command::run(
+                    Command::new("ffmpeg")
+                        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+                        .arg(&path)
+                        .args([
+                            "-an",
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
+                            "-threads",
+                            "1",
+                        ])
+                        .arg(temp),
+                    crate::media_command::PREVIEW,
+                )?;
             } else {
                 let ext = catalog::extension(&path);
                 let decoder = match ext.as_str() {
@@ -268,30 +272,45 @@ pub(crate) async fn preview(
                     "tif" | "tiff" => "tiff",
                     _ => anyhow::bail!("Unsupported photo format"),
                 };
-                Command::new("magick")
-                    .args([
-                        "-limit",
-                        "thread",
-                        "1",
-                        &format!("{decoder}:{}[0]", path.display()),
-                        "-auto-orient",
-                        "-thumbnail",
-                        &format!("{w}x{h}>"),
-                        "-background",
-                        "black",
-                        "-alpha",
-                        "remove",
-                        "-colorspace",
-                        "sRGB",
-                        "-strip",
-                        "-quality",
-                        "86",
-                    ])
-                    .arg(temp)
-                    .status()?
+                crate::media_command::run(
+                    Command::new("magick")
+                        .stdin(std::fs::File::open(&path)?)
+                        .args([
+                            "-limit",
+                            "thread",
+                            "1",
+                            "-limit",
+                            "memory",
+                            "96MiB",
+                            "-limit",
+                            "map",
+                            "192MiB",
+                            "-limit",
+                            "disk",
+                            "512MiB",
+                            "-limit",
+                            "time",
+                            "55",
+                            &format!("{decoder}:-[0]"),
+                            "-auto-orient",
+                            "-thumbnail",
+                            &format!("{w}x{h}>"),
+                            "-background",
+                            "black",
+                            "-alpha",
+                            "remove",
+                            "-colorspace",
+                            "sRGB",
+                            "-strip",
+                            "-quality",
+                            "86",
+                        ])
+                        .arg(temp),
+                    crate::media_command::PREVIEW,
+                )?;
             };
             anyhow::ensure!(
-                status.success() && temp.metadata()?.len() > 0,
+                temp.metadata()?.len() > 0,
                 "Could not render preview for {}",
                 path.display()
             );

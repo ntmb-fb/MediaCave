@@ -1,8 +1,10 @@
+mod cache;
 mod catalog;
 mod connections;
 mod details;
 mod importer;
 mod mcp;
+mod media_command;
 mod personal;
 mod series;
 mod settings;
@@ -44,7 +46,7 @@ enum Command {
     },
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Serve {

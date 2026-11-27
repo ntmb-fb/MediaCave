@@ -110,6 +110,12 @@ def check():
     lg = play(first)["data"]["properties"]
     assert lg["resume:position"] == "15"
     done = lg["trigger:complete"].split(":", 1)[1]
+    progress = lg["trigger:back"].split("accurate:")[1]
+    request(
+        progress, {"video": {"data": {"position": 60, "duration": 60, "ended": True}}}
+    )
+    request(progress, {"video": {"data": {"position": 59, "duration": 60}}})
+    assert season_pages()[0][0]["titleFooter"] == "Watched"
     assert action(play(done)) == second
     assert play(done)["action"] == "[]"
     assert season_pages()[0][0]["titleFooter"] == "Watched"

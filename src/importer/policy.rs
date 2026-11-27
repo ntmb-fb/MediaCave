@@ -162,7 +162,10 @@ pub fn execute(
         policy.clone().compile()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut rev, cur) = saved(&tx, source)?;
-        if Some(rev) != args["revision"].as_i64() {
+        let expected = args["revision"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("Supply a nonnegative integer revision."))?;
+        if rev as u64 != expected {
             return Ok(json!({"conflict":true,"error":"Settings changed. Reload before saving."}));
         }
         if cur != policy {
@@ -175,6 +178,7 @@ pub fn execute(
     ensure!(method == "browse_library_folders", "Unknown operation.");
     let path = args
         .get("path")
+        .filter(|p| !p.is_null())
         .map(|p| p.as_str().unwrap_or(".."))
         .unwrap_or("");
     ensure!(
@@ -205,7 +209,7 @@ pub fn execute(
             format!("{path}/{name}")
         };
         let prefix = format!("{relative}/");
-        entries.push(json!({"name":name,"path":relative,"selected":selection.selected(&relative),"mixed":selection.policy.rules.keys().any(|s|s.starts_with(&prefix)),"matches":selection.pattern.is_match(&relative)}));
+        entries.push(json!({"name":name,"path":relative,"selected":selection.selected(&relative),"inherited":selection.policy.rules.get(&format!("{path}/*")).copied().unwrap_or_else(||selection.selected(path)),"mixed":selection.policy.rules.iter().any(|(s,v)|s.starts_with(&prefix) && *v!=selection.selected(&relative)),"matches":selection.pattern.is_match(&relative)}));
     }
     entries.sort_by_cached_key(|item| item["name"].as_str().unwrap_or_default().to_lowercase());
     Ok(json!({"folders":entries}))

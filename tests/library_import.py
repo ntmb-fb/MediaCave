@@ -110,7 +110,7 @@ def check():
     stacks = get(link(tile(astro, "Stacked")))
     assert tile(stacks, "Nebula")
     trip = get(link(tile(photos, "Trip")))
-    img = tile(trip, "Blue.heic")
+    img = tile(trip, "Blue [final].heic")
     assert fetch(link(img))[1].startswith(b"\xff\xd8\xff") and fetch(img["image"])[
         1
     ].startswith(b"\xff\xd8")
@@ -204,6 +204,11 @@ def check_settings(first):
     folders = api("browse_library_folders", inputs)[1]["folders"]
     assert [f["name"] for f in folders if f["matches"]] == ["Trip"]
     assert all(f["selected"] for f in folders)
+    assert (
+        api("browse_library_folders", {**inputs, "path": None})[1]["folders"] == folders
+    )
+    assert api("set_library_folders", {"source": "photo", "policy": rules})[0] == 400
+    assert api("set_library_folders", {**inputs, "revision": "0"})[0] == 400
     assert api("browse_library_folders", {**inputs, "path": "../film"})[0] == 400
     assert api("browse_library_folders", {**inputs, "path": "Trip/Skip"})[0] == 400
     assert (
@@ -298,7 +303,8 @@ with tempfile.TemporaryDirectory() as tmp:
         root / "photo/PhotoInbox", target_is_directory=True
     )
     shutil.copy(
-        Path(__file__).parent / "fixtures/blue.heic", root / "photo/Trip/Blue.heic"
+        Path(__file__).parent / "fixtures/blue.heic",
+        root / "photo/Trip/Blue [final].heic",
     )
     for ext in ("mov", "mp4"):
         (root / "photo/Trip" / ("Phone." + ext)).write_bytes(original)

@@ -41,12 +41,15 @@ pub fn status(db: &Connection) -> rusqlite::Result<Value> {
 }
 
 pub fn mcp_authorized(db: &Connection, token: Option<&str>) -> rusqlite::Result<bool> {
-    let hash = token.filter(|t| !t.is_empty()).map(token_hash);
-    db.query_row(
-        "SELECT mcp_hash!='' AND mcp_hash IS ? FROM server_connections WHERE id=1",
-        [hash],
+    use subtle::ConstantTimeEq;
+    let saved: String = db.query_row(
+        "SELECT mcp_hash FROM server_connections WHERE id=1",
+        [],
         |r| r.get(0),
-    )
+    )?;
+    Ok(token
+        .filter(|s| !s.is_empty())
+        .is_some_and(|t| bool::from(saved.as_bytes().ct_eq(token_hash(t).as_bytes()))))
 }
 
 pub fn validate_url(url: &str) -> Result<()> {

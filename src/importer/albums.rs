@@ -21,9 +21,17 @@ fn parent_id(source: &str, path: &Path) -> String {
     }
 }
 pub(super) fn run(path: &Path, roots: &BTreeMap<String, PathBuf>) -> Result<()> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".albums.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)?;
+    lock.lock()?;
     let mut db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(20))?;
-    db.execute_batch("CREATE TEMP TABLE stage AS SELECT * FROM personal WHERE 0; CREATE UNIQUE INDEX temp.stage_id ON stage(id);")?;
+    db.execute_batch("PRAGMA synchronous=NORMAL; CREATE TEMP TABLE stage(id TEXT PRIMARY KEY NOT NULL,source TEXT,parent TEXT,path TEXT,title TEXT,kind TEXT,stamp TEXT) WITHOUT ROWID;")?;
     loop {
         let mut versions = Vec::new();
         for (source, root) in roots {
@@ -103,7 +111,7 @@ fn scan(
     tx.execute("INSERT INTO personal SELECT * FROM stage WHERE true ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind WHERE personal.stamp!=excluded.stamp OR personal.kind!=excluded.kind",[])?;
     if complete {
         tx.execute(
-            "DELETE FROM personal WHERE source=? AND id NOT IN (SELECT id FROM stage)",
+            "DELETE FROM personal WHERE source=? AND NOT EXISTS (SELECT 1 FROM stage WHERE stage.id=personal.id)",
             [source],
         )?;
     }

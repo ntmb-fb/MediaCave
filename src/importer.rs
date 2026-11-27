@@ -5,7 +5,7 @@ mod metadata;
 pub(crate) mod policy;
 mod subtitles;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use axum::http::StatusCode;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -108,11 +108,6 @@ pub fn start(
     manual: &[&PathBuf],
     source: &str,
 ) -> Result<()> {
-    ensure!(
-        root.is_dir(),
-        "Media share is unavailable: {}",
-        root.display()
-    );
     fs::create_dir_all(captions)?;
     let mut ignore = HashSet::new();
     for path in manual {
@@ -145,6 +140,7 @@ pub fn start(
                     lock.lock()?;
                     let mut conn = Connection::open(&db)?;
                     conn.busy_timeout(Duration::from_secs(15))?;
+                    conn.pragma_update(None, "synchronous", "NORMAL")?;
                     films::run(
                         &mut conn,
                         &root,
@@ -163,9 +159,6 @@ pub fn start(
 pub fn start_personal(roots: &BTreeMap<String, PathBuf>, db: &Path) -> Result<()> {
     if roots.is_empty() {
         return Ok(());
-    }
-    for root in roots.values() {
-        ensure!(root.is_dir(), "Media share unavailable: {}", root.display());
     }
     let roots = roots.clone();
     let db = db.to_owned();

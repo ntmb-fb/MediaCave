@@ -1,8 +1,11 @@
 """Compare independent Rust imports and upgrades against the released 0.3.2 importer."""
 
+import base64
+import fcntl
 import hashlib
 import json
 import os
+import re
 import runpy
 import shutil
 import socket
@@ -14,8 +17,9 @@ import time
 import types
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin
+from urllib.request import Request, urlopen
 
 baseline = "77a8cbc7ee9c084314302a555852b208f409d2d1"
 reference = os.environ.get("MEDIACAVE_TEST_REFERENCE")
@@ -84,7 +88,7 @@ def server(db, roots):
                 return response.status == 200
 
         wait(ready)
-        yield
+        yield "http://" + addr
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -205,6 +209,103 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert con.execute(
                         "SELECT position FROM playback WHERE movie=?", (movie_id,)
                     ).fetchone() == (1929,)
+    orphan = cache / (movie_id + "-" + "a" * 32)
+    orphan.mkdir()
+    (orphan / "en.vtt").touch()
+    stale = [orphan]
+    for ext, name in [
+        ("previews", "personal-" + "a" * 32 + "-0-1-360.jpg"),
+        ("artwork", "library-" + "a" * 64 + ".json"),
+        ("thumbs", "unused/1.jpg"),
+    ]:
+        path = db.with_suffix("." + ext) / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.touch()
+        stale.append(path)
+    keep = db.with_suffix(".artwork") / "family.jpg"
+    keep.touch()
+    live = cache / next(iter(legacy_rows[str(movie.relative_to(films))][1].values()))
+    for path in [*stale, keep, live.parent]:
+        os.utime(path, (1, 1))
+    with (
+        open(str(db) + ".import.lock", "a") as film_lock,
+        open(str(db) + ".series.lock", "a") as tv_lock,
+    ):
+        for lock in (film_lock, tv_lock):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        with server(db, roots) as base:
+
+            def items(route):
+                with urlopen(base + route, timeout=2) as response:
+                    return json.load(response)["items"]
+
+            assert any(
+                i["title"] == "Local & Lunar" and i["titleFooter"] == "Resume at 32:09"
+                for i in items("/msx/movies.json?all=true")
+            )
+            assert any(i["title"] == "Demo" for i in items("/msx/shows.json"))
+            calls = [
+                ("search_movies", {"query": "Lunar"}),
+                ("recommend_movies", {"genre": "Space", "max_runtime_minutes": 90}),
+                ("movie_details", {"id": movie_id}),
+            ]
+            requests = [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": n,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": args},
+                    }
+                )
+                for n, (name, args) in enumerate(calls)
+            ]
+            reply = subprocess.run(
+                [binary, "mcp", "--db", db],
+                check=True,
+                capture_output=True,
+                input="\n".join(requests) + "\n",
+                text=True,
+                timeout=5,
+            )
+            search, recommend, details = [
+                json.loads(line)["result"]["structuredContent"]
+                for line in reply.stdout.splitlines()
+            ]
+            assert [m["id"] for m in search["movies"]] == [movie_id]
+            assert recommend["movies"][0]["id"] == movie_id
+            assert details["movie"]["playback"]["position_seconds"] == 1929
+            for headers, code in [
+                ({"Host": "unknown.invalid"}, 421),
+                ({"Origin": "null"}, 403),
+            ]:
+                try:
+                    urlopen(
+                        Request(base + "/msx/start.json", headers=headers), timeout=2
+                    )
+                except HTTPError as e:
+                    assert e.code == code
+                else:
+                    raise AssertionError(f"Expected HTTP {code}")
+            for page, count in [("html5x", 2), ("vlc", 1)]:
+                url = base + "/msx/" + page + ".html"
+                with urlopen(url, timeout=2) as response:
+                    scripts = re.findall(
+                        r'<script[^>]* src="([^"]+)" integrity="sha384-([^"]+)"',
+                        response.read().decode(),
+                    )
+                assert len(scripts) == count
+                for src, digest in scripts:
+                    assert urljoin(url, src).startswith(base + "/msx/vendor/")
+                    with urlopen(urljoin(url, src), timeout=2) as response:
+                        assert (
+                            base64.b64encode(
+                                hashlib.sha384(response.read()).digest()
+                            ).decode()
+                            == digest
+                        )
+            wait(lambda: all(not p.exists() for p in stale))
+            assert keep.is_file() and live.is_file()
     movie.with_suffix(".vi.forced.srt").write_text(caption + "Updated")
     episode.unlink()
     with server(db, roots):
@@ -220,6 +321,14 @@ with tempfile.TemporaryDirectory() as tmp:
         _, updated = snapshot(db)
         assert updated[str(movie.relative_to(films))][0] == movie_id
         assert str(episode.relative_to(series)) not in updated
+    (episodes / "Demo 2of4.mkv").unlink()
+    with server(db, roots):
+
+        def no_shows():
+            with sqlite3.connect(db) as con:
+                return con.execute("SELECT count(*) FROM shows").fetchone() == (0,)
+
+        wait(no_shows)
 print(
-    "Python/Rust parity passed for discovery, metadata, shows, stamps, sidecars and embedded captions. Upgrade retained IDs, cached files and resume. Rescan handled changed and removed files."
+    "Restart before reindex passed for TV, MCP and resume. Cache cleanup and local player integrity passed. Python/Rust parity passed for discovery, metadata, shows, stamps, sidecars and embedded captions. Upgrade retained IDs, cached files and resume. Rescan handled changed and removed files."
 )

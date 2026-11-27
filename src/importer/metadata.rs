@@ -35,9 +35,13 @@ pub fn nfo(path: &Path) -> Option<String> {
                 .trim_start();
             let label = rest.get(1..)?.split(['\'', '"']).next()?;
             encoding_rs::Encoding::for_label(label.as_bytes())
-        })
-        .unwrap_or(encoding_rs::UTF_8);
+        });
+    let declared = encoding.is_some();
+    let encoding = encoding.unwrap_or(encoding_rs::UTF_8);
     let (value, _, invalid) = encoding.decode(&data);
+    if invalid && !declared {
+        return Some(encoding_rs::WINDOWS_1252.decode(&data).0.into_owned());
+    }
     (!invalid).then(|| value.into_owned())
 }
 fn text<'a>(node: Node<'a, 'a>, tag: &str) -> Option<&'a str> {
@@ -49,6 +53,14 @@ fn text<'a>(node: Node<'a, 'a>, tag: &str) -> Option<&'a str> {
 }
 fn number(n: Node, tag: &str) -> Option<u64> {
     let v = text(n, tag)?;
+    let v = if tag == "runtime" {
+        v.strip_suffix("minutes")
+            .or_else(|| v.strip_suffix("min"))
+            .unwrap_or(v)
+            .trim()
+    } else {
+        v
+    };
     if v.len() > 4 || !v.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -68,14 +80,20 @@ pub fn metadata(path: &Path, doc: Option<&Document>, id: &str, fallback: Option<
     }
     if let Some(doc) = doc {
         let node = doc.root_element();
-        for (key, tag) in [
-            ("title", "title"),
-            ("director", "director"),
-            ("overview", "plot"),
-        ] {
+        for (key, tag) in [("title", "title"), ("overview", "plot")] {
             if let Some(t) = text(node, tag) {
                 v[key] = json!(t);
             }
+        }
+        let directors: Vec<_> = node
+            .children()
+            .filter(|n| n.has_tag_name("director"))
+            .filter_map(|n| n.text())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !directors.is_empty() {
+            v["director"] = json!(directors.join(", "));
         }
         for (key, tag) in [("year", "year"), ("runtime_minutes", "runtime")] {
             if let Some(n) = number(node, tag) {
@@ -133,4 +151,21 @@ pub fn episode(relative: &Path, doc: Option<&Document>) -> Option<Value> {
     Some(
         json!({"show_id":&digest(show)[..24],"show":show_title,"season":season,"episode":episode?}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn undeclared_latin1_and_multiple_directors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("movie.nfo");
+        fs::write(&path, b"<movie><title>M\xe5ne</title><runtime>120 min</runtime><director>A</director><director>B</director></movie>").unwrap();
+        let xml = nfo(&path).unwrap();
+        let doc = Document::parse(&xml).unwrap();
+        let m = metadata(&path, Some(&doc), "id", None);
+        assert_eq!(m["title"], "Måne");
+        assert_eq!(m["director"], "A, B");
+        assert_eq!(m["runtime_minutes"], 120);
+    }
 }

@@ -2,3 +2,8 @@
 /pilot-media/
 /pilot.sqlite*
 /pilot.thumbs/
+/.ruff_cache/
+/examples/pilot-media/
+/pilot.subtitles/
+/pilot.previews/
+/pilot.artwork/

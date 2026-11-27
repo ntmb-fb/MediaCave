@@ -130,7 +130,7 @@ async fn mcp(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    if !crate::connections::mcp_authorized(&app.db.lock().unwrap(), token)
+    if !tokio::task::block_in_place(|| crate::connections::mcp_authorized(&app.database(), token))
         .map_err(crate::tv::internal)?
     {
         return Err(StatusCode::UNAUTHORIZED);

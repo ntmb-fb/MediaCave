@@ -41,7 +41,7 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 const el=id=>document.getElementById(id);
 let connections,source,path='',draft,generation=0,timer,saving=false;
 const drafts=new Map();
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const same=(a,b)=>a.regex===b.regex && a.select_all===b.select_all && Object.keys(a.rules).length===Object.keys(b.rules).length && Object.keys(a.rules).every(k=>a.rules[k]===b.rules[k]);
 async function call(method,args={}){
  const r=await fetch('/settings/api/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});
  if(r.status===403)throw Error('Open settings at the server’s configured base URL.');
@@ -65,7 +65,7 @@ async function render(){
    const box=document.createElement('input');box.type='checkbox';box.checked=folder.selected;box.indeterminate=folder.mixed;box.setAttribute('aria-label','Include '+folder.path);
    box.onchange=()=>{
       for(const rule of Object.keys(draft.rules))if(rule.startsWith(folder.path+'/'))delete draft.rules[rule];
-      draft.rules[folder.path]=box.checked;render();
+      if(box.checked!==folder.inherited)draft.rules[folder.path]=box.checked;else delete draft.rules[folder.path];render();
    };
    const open=document.createElement('button');open.textContent=folder.name+' ›';open.onclick=()=>{path=folder.path;render();};
    row.append(box,open);if(!folder.matches){const note=document.createElement('small');note.textContent='Filtered by regex';row.append(note);}el('folders').append(row);

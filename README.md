@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.4.1" serve \
+  "$DOCKERHUB_NAME/mediacave:0.4.2" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -67,6 +67,9 @@ MediaCave detects the other mounts at these paths.
 For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, `MEDIACAVE_HOMEVIDEOS_DIR`, or `MEDIACAVE_MISC_VIDEO_DIR`.
 
 MediaCave scans the mounted folders at startup and about every five minutes.
+Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
+MediaCave limits each preview to 60 seconds and each subtitle extraction to 15 minutes.
+A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 New movies appear in **Movies** and **Movies in VLC**.
 The importer reads local movie NFO files and poster images when available.
 It skips Synology metadata, extras folders, and files already mounted in the pilot.
@@ -82,7 +85,7 @@ Image subtitles, untagged subtitles, and languages absent from local sources nee
 Add a sidecar to the share for the next scan. The worker stores prepared subtitles beside the database in the state volume.
 
 The Rust server runs the importers in background threads and prepares subtitles for one file at a time across both libraries. The Docker image includes FFprobe, FFmpeg and ImageMagick. For a native install, provide these tools and the ImageMagick decoders for your photo formats.
-Set `MEDIACAVE_FILM_DIR` to the film directory before starting the server to enable the importer.
+For a mount at a different path, set `MEDIACAVE_FILM_DIR` to that directory.
 The importer reads original movie files. Both TVs continue to stream those files through MediaCave.
 
 ## Fill missing movie information with Jellyfin
@@ -254,7 +257,7 @@ To check shared resume, play **Two Tracks** in VLC and press **Back** at 0:20.
 Open it from **Movies** on the LG. It should resume near 0:20.
 Stop on the LG and check that the Shield resumes from the new position.
 
-The track menus use the original movie file. The LG subtitle player and VLC handoff load their scripts from Media Station X.
+The track menus use the original movie file. MediaCave serves the pinned TVX and HTML5X scripts from the NAS.
 The **Movies** and **TV Shows** menus use HTML5X for the main Play action.
 
 On the NAS, compare the idle process RSS with Jellyfin using the same measurement, for example

@@ -4,11 +4,9 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{Read, Seek},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
 };
 use uuid::Uuid;
 const LIMIT: u64 = 2 * 1024 * 1024;
@@ -153,30 +151,14 @@ pub fn sidecars(video: &Path, files: &[PathBuf], single: bool, series: bool) -> 
 }
 
 fn probe(video: &Path) -> Result<Value> {
-    let mut file = tempfile::tempfile()?;
-    let mut child=Command::new("ffprobe").args(["-v","error","-select_streams","s","-show_entries","stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired","-of","json"]).arg(video).stdin(Stdio::null()).stdout(file.try_clone()?).spawn()?;
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "ffprobe failed");
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("ffprobe timed out");
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    file.rewind()?;
-    Ok(serde_json::from_reader(file)?)
+    crate::media_command::probe(Command::new("ffprobe").args(["-v","error","-select_streams","s","-show_entries","stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired","-of","json"]).arg(video).stdin(Stdio::null()))
 }
 pub fn prepare(video: &Path, external: &[Sidecar], cache: &Path, id: &str) -> Result<Value> {
     let temp = tempfile::tempdir_in(cache)?;
     let mut selected = BTreeMap::new();
     for sub in external {
         if let Ok(text) = read(&sub.path)
-            && text.contains(" --> ")
+            && text.contains("-->")
         {
             let name = format!("{}.{}", sub.key, ext(&sub.path));
             fs::write(temp.path().join(&name), text)?;
@@ -224,15 +206,13 @@ pub fn prepare(video: &Path, external: &[Sidecar], cache: &Path, id: &str) -> Re
         extract = true;
     }
     if extract {
-        ensure!(cmd.status()?.success(), "ffmpeg subtitle extraction failed");
+        crate::media_command::run(&mut cmd, crate::media_command::SUBTITLES)?;
     }
     let folder = format!("{id}-{}", Uuid::new_v4().simple());
     let mut result = json!({});
     for (k, (label, name)) in selected {
         let path = temp.path().join(&name);
-        if path.metadata().is_ok_and(|m| m.len() <= LIMIT)
-            && fs::read_to_string(&path)?.contains(" --> ")
-        {
+        if usable_track(&path) {
             result[k] = json!({"label":label,"file":format!("{folder}/{name}")});
         }
     }
@@ -240,4 +220,32 @@ pub fn prepare(video: &Path, external: &[Sidecar], cache: &Path, id: &str) -> Re
         fs::rename(temp.path(), cache.join(folder))?;
     }
     Ok(result)
+}
+
+fn usable_track(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= LIMIT)
+        && fs::read_to_string(path).is_ok_and(|s| s.contains("-->"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_publish_readable_timed_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, expected) in [
+            (
+                "en.vtt",
+                b"WEBVTT\n\n00:00.000 --> 00:02.000\nHello".as_slice(),
+                true,
+            ),
+            ("vi.vtt", b"WEBVTT\n\n00:00.000 --> 00:02.000\n\xff", false),
+            ("da.vtt", b"WEBVTT\n", false),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(usable_track(&path), expected);
+        }
+    }
 }

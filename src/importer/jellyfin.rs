@@ -154,15 +154,15 @@ pub struct Movie {
     pub tag: Option<String>,
 }
 
+pub fn index_name(url: &str, key: &str) -> String {
+    format!("library-{}.json", digest(format!("{url}\0{key}")))
+}
 pub fn library(cache: &Path, info: ConnectionInfo) -> Result<HashMap<String, Option<Arc<Movie>>>> {
     let Some(client) = Client::new(info)? else {
         return Ok(HashMap::new());
     };
     fs::create_dir_all(cache)?;
-    let file = cache.join(format!(
-        "library-{}.json",
-        digest(format!("{}\0{}", client.url, client.key))
-    ));
+    let file = cache.join(index_name(&client.url, &client.key));
     if fs::metadata(&file)
         .and_then(|m| m.modified())
         .ok()

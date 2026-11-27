@@ -104,9 +104,12 @@ pub(super) fn run(
             remote,
             shows: HashMap::new(),
             pending: Vec::new(),
+            batch: Vec::new(),
         };
         scan.db.execute("DELETE FROM visible", [])?;
-        match walk(root, &selection, true, |dir, files| scan.folder(dir, files)) {
+        let scanned = walk(root, &selection, true, |dir, files| scan.folder(dir, files));
+        scan.flush()?;
+        match scanned {
             Ok(true) => {
                 let tx = scan
                     .db
@@ -116,6 +119,9 @@ pub(super) fn run(
                 );
                 for t in ["movies", "film_assets"] {
                     tx.execute(&format!("DELETE FROM {t} WHERE id IN ({hidden})"), [])?;
+                }
+                if series {
+                    tx.execute("DELETE FROM shows WHERE id NOT IN (SELECT DISTINCT json_extract(metadata,'$.series.show_id') FROM movies WHERE json_extract(metadata,'$.series.show_id') IS NOT NULL)",[])?;
                 }
                 tx.commit()?;
             }
@@ -174,7 +180,15 @@ fn prepare(item: &Pending, root: &Path, cache: &Path) -> Result<Value> {
     );
     Ok(tracks)
 }
+struct Imported {
+    path: String,
+    id: String,
+    stamp: String,
+    metadata: String,
+    assets: String,
+}
 struct Scan<'a> {
+    batch: Vec<Imported>,
     db: &'a mut Connection,
     root: &'a Path,
     cache: &'a Path,
@@ -186,6 +200,23 @@ struct Scan<'a> {
     pending: Vec<Pending>,
 }
 impl Scan<'_> {
+    fn flush(&mut self) -> Result<()> {
+        if self.batch.is_empty() {
+            return Ok(());
+        }
+        let table = self.table;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for row in self.batch.drain(..) {
+            tx.execute(&format!("INSERT INTO {table}(path,id,stamp) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,tracks=NULL,retry=0 WHERE stamp!=excluded.stamp"),params![row.path,row.id,row.stamp])?;
+            tx.execute("INSERT INTO movies(id,metadata) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata WHERE metadata!=excluded.metadata",params![row.id,row.metadata])?;
+            tx.execute("INSERT INTO film_assets(id,assets) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET assets=excluded.assets WHERE assets!=excluded.assets",params![row.id,row.assets])?;
+            tx.execute("INSERT INTO visible VALUES(?)", [row.id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     fn folder(&mut self, dir: &Path, files: &[PathBuf]) -> Result<()> {
         let mut by_name = BTreeMap::new();
         for p in files {
@@ -206,14 +237,21 @@ impl Scan<'_> {
             return Ok(());
         }
         let mut subs = files.to_vec();
+        let mut visited = HashSet::new();
         for sub in ["Subs", "subs", "Subtitles", "subtitles"] {
             let path = self.root.join(dir).join(sub);
-            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                for entry in fs::read_dir(path)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_file() {
-                        subs.push(entry.path());
-                    }
+            if let Ok(m) = path.symlink_metadata()
+                && m.is_dir()
+                && visited.insert((m.dev(), m.ino()))
+            {
+                match fs::read_dir(&path) {
+                    Ok(entries) => subs.extend(
+                        entries
+                            .flatten()
+                            .filter(|e| e.file_type().is_ok_and(|f| f.is_file()))
+                            .map(|e| e.path()),
+                    ),
+                    Err(e) => eprintln!("Read subtitles in {}: {e}", path.display()),
                 }
             }
         }
@@ -319,14 +357,16 @@ impl Scan<'_> {
                         json!({"label":s.label,"file":s.path.strip_prefix(self.root)?});
                 }
             }
-            let tx = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute(&format!("INSERT INTO {table}(path,id,stamp) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,tracks=NULL,retry=0 WHERE stamp!=excluded.stamp"),params![path,id,stamp])?;
-            tx.execute("INSERT INTO movies(id,metadata) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata WHERE metadata!=excluded.metadata",params![id,details.to_string()])?;
-            tx.execute("INSERT INTO film_assets(id,assets) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET assets=excluded.assets WHERE assets!=excluded.assets",params![id,assets.to_string()])?;
-            tx.execute("INSERT INTO visible VALUES(?)", [&id])?;
-            tx.commit()?;
+            self.batch.push(Imported {
+                path: path.into(),
+                id: id.clone(),
+                stamp: stamp.clone(),
+                metadata: details.to_string(),
+                assets: assets.to_string(),
+            });
+            if self.batch.len() >= 64 {
+                self.flush()?;
+            }
             if tracks.is_none() && retry <= now() {
                 self.pending.push(Pending {
                     path: video.to_owned(),

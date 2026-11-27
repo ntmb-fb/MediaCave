@@ -289,7 +289,13 @@ fn media_path(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connection> {
+pub fn open_pilot(
+    path: &Path,
+    profile: &str,
+    movies: &[Movie],
+    film: bool,
+    series: bool,
+) -> Result<Connection> {
     ensure!(
         valid_id(profile),
         "Use letters, digits, hyphens, or underscores in the profile name"
@@ -304,6 +310,7 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
          CREATE TABLE IF NOT EXISTS folder_settings (source TEXT PRIMARY KEY, revision INTEGER NOT NULL, policy TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS personal (id TEXT PRIMARY KEY,source TEXT NOT NULL,parent TEXT NOT NULL,path TEXT NOT NULL,
              title TEXT NOT NULL,kind TEXT NOT NULL,stamp TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS personal_source ON personal(source);
          CREATE INDEX IF NOT EXISTS personal_parent ON personal(parent);
          CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS playback (
@@ -318,9 +325,11 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
     )?;
     let transaction = db.transaction()?;
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
-    transaction.execute("DELETE FROM shows", [])?;
-    transaction.execute("DELETE FROM film_assets", [])?;
-    transaction.execute("DELETE FROM movies", [])?;
+    transaction.execute("DELETE FROM film_assets WHERE CASE WHEN json_extract(assets,'$.series') THEN NOT ?2 ELSE NOT ?1 END",params![film,series])?;
+    transaction.execute("DELETE FROM movies WHERE NOT EXISTS(SELECT 1 FROM film_assets WHERE film_assets.id=movies.id)",[])?;
+    if !series {
+        transaction.execute("DELETE FROM shows", [])?;
+    }
     for movie in movies {
         transaction.execute(
             "INSERT INTO movies (id, metadata) VALUES (?1, ?2)",

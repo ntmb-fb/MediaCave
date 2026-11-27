@@ -30,6 +30,7 @@ use crate::catalog::{self, Library};
 pub(crate) struct Pilot {
     pub(crate) base: String,
     authority: String,
+    default_port: u16,
     pub(crate) profile: String,
     library: Library,
     pub(crate) film: Option<PathBuf>,
@@ -55,6 +56,11 @@ pub(crate) enum Player {
     Vlc,
 }
 
+impl Pilot {
+    pub(crate) fn database(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 impl Player {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -116,12 +122,18 @@ pub async fn serve(
         "The base URL cannot include credentials"
     );
 
+    let default_port = if uri.scheme_str() == Some("https") {
+        443
+    } else {
+        80
+    };
+    let authority =
+        normalize_authority(&authority, default_port).context("Invalid base URL authority")?;
+    let base = format!("{}://{authority}", uri.scheme_str().unwrap());
     let (library, movies) = Library::load(media_dir, manifest, db_path)?;
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .context("Bind TV listener")?;
-    let db = catalog::open_pilot(db_path, &profile, &movies)?;
-    crate::connections::init(&db)?;
     let film = std::env::var_os("MEDIACAVE_FILM_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -138,6 +150,8 @@ pub async fn serve(
     }
     let captions = db_path.with_extension("subtitles");
     let series = std::env::var_os("MEDIACAVE_SERIES_DIR").map(PathBuf::from);
+    let db = catalog::open_pilot(db_path, &profile, &movies, film.is_some(), series.is_some())?;
+    crate::connections::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
         let ignore = library
@@ -149,6 +163,7 @@ pub async fn serve(
     }
     let personal = crate::personal::roots();
     crate::importer::start_personal(&personal, db_path)?;
+    crate::cache::start(db_path, &library)?;
     let app = Arc::new(Pilot {
         personal,
         db_path: db_path.to_owned(),
@@ -156,6 +171,7 @@ pub async fn serve(
         artwork: db_path.with_extension("artwork"),
         base: base.to_owned(),
         authority,
+        default_port,
         profile,
         library,
         film,
@@ -167,7 +183,6 @@ pub async fn serve(
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list([
             base.parse::<HeaderValue>()?,
-            HeaderValue::from_static("null"),
             HeaderValue::from_static("http://localhost"),
             HeaderValue::from_static("https://localhost"),
             HeaderValue::from_static("http://msx.benzac.de"),
@@ -178,6 +193,24 @@ pub async fn serve(
         .expose_headers([header::ACCEPT_RANGES, header::CONTENT_RANGE]);
 
     let routes = Router::new()
+        .route(
+            "/msx/vendor/tvx-plugin.min.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    include_str!("msx/vendor/tvx-plugin.min.js"),
+                )
+            }),
+        )
+        .route(
+            "/msx/vendor/html5x.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    include_str!("msx/vendor/html5x.js"),
+                )
+            }),
+        )
         .route("/msx/start.json", get(start))
         .route("/msx/menu.json", get(menu))
         .route("/msx/movies.json", get(movies_page))
@@ -229,13 +262,51 @@ pub async fn serve(
     Ok(())
 }
 
+fn normalize_authority(host: &str, default_port: u16) -> Option<String> {
+    let host = host.parse::<axum::http::uri::Authority>().ok()?;
+    if host.as_str().contains('@') {
+        return None;
+    }
+    let name = host.host().to_ascii_lowercase();
+    if host.port_u16() == Some(default_port) {
+        Some(name)
+    } else {
+        Some(host.to_string().to_ascii_lowercase())
+    }
+}
+fn trusted_tv_origin(base: &str, origin: &str) -> bool {
+    origin == base
+        || matches!(
+            origin,
+            "http://localhost"
+                | "https://localhost"
+                | "http://msx.benzac.de"
+                | "https://msx.benzac.de"
+        )
+}
 async fn guard_host(State(app): App, request: Request, next: Next) -> Response {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok());
-    if !host.is_some_and(|host| host.eq_ignore_ascii_case(&app.authority)) {
+    if host
+        .and_then(|h| normalize_authority(h, app.default_port))
+        .as_ref()
+        != Some(&app.authority)
+    {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
+    }
+    if let Some(origin) = request.headers().get(header::ORIGIN) {
+        let origin = origin.to_str().unwrap_or("");
+        let private = request.uri().path().starts_with("/settings")
+            || request.uri().path().starts_with("/mcp/");
+        if !(if private {
+            origin == app.base
+        } else {
+            trusted_tv_origin(&app.base, origin)
+        }) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
     }
     let is_msx = request.uri().path().starts_with("/msx/");
     let mut response = next.run(request).await;
@@ -291,34 +362,35 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
 }
 
 async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().expect("pilot database lock");
-    let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
-    let mut display = BTreeMap::new();
-    if app.film.is_some() {
-        let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_id') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (
-                        r.get::<_, Option<String>>(1)?.map(PathBuf::from),
-                        r.get::<_, bool>(2)?,
-                    ),
-                ))
-            })
-            .map_err(internal)?;
-        for row in rows {
-            let (id, data) = row.map_err(internal)?;
-            display.insert(id, data);
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
+        let mut display = BTreeMap::new();
+        if app.film.is_some() {
+            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_id') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (
+                            r.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                            r.get::<_, bool>(2)?,
+                        ),
+                    ))
+                })
+                .map_err(internal)?;
+            for row in rows {
+                let (id, data) = row.map_err(internal)?;
+                display.insert(id, data);
+            }
         }
-    }
-    for (id, files) in &app.library.movies {
-        display.insert(
-            id.clone(),
-            (files.poster.clone(), !files.subtitles.is_empty()),
-        );
-    }
-    let items: Vec<_> = entries
+        for (id, files) in &app.library.movies {
+            display.insert(
+                id.clone(),
+                (files.poster.clone(), !files.subtitles.is_empty()),
+            );
+        }
+        let items: Vec<_> = entries
         .into_iter()
         .filter(|entry| query.all || query.player != Player::Html5x || display.get(&entry.movie.id).is_some_and(|d| d.1))
         .map(|entry| {
@@ -335,12 +407,20 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             item
         })
         .collect();
-    Ok(Json(page("Movies", items)))
+        Ok(Json(page("Movies", items)))
+    })
 }
 
 pub(crate) fn playback_footer(position: f64, watched: bool, year: Option<u16>) -> String {
     let seconds = position.floor() as u64;
-    if seconds > 0 {
+    if seconds >= 3600 {
+        format!(
+            "Resume at {}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds / 60) % 60,
+            seconds % 60
+        )
+    } else if seconds > 0 {
         format!("Resume at {}:{:02}", seconds / 60, seconds % 60)
     } else if watched {
         "Watched".into()
@@ -425,48 +505,49 @@ async fn play(
     Path(id): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let movie_file = movie_files(&app, &id)?;
-    let session = Uuid::new_v4().simple().to_string();
-    let mut db = app.db.lock().expect("pilot database lock");
-    let title = if let Some(entry) = catalog::entries(&db, &app.profile, Some(&id))
-        .map_err(internal)?
-        .pop()
-    {
-        entry.movie.title
-    } else {
-        db.query_row(
-            "SELECT title FROM personal WHERE id=? AND kind='clip'",
-            [&id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(internal)?
-        .ok_or(StatusCode::NOT_FOUND)?
-    };
-    let position =
-        catalog::begin_playback(&mut db, &app.profile, &id, &session).map_err(internal)?;
-    let file_url = asset_url(&app, "movie", &id, &movie_file.video);
-    if query.player == Player::Vlc {
-        let mut extra = json!({
-            "title": title, "position": (position * 1000.0).round() as i32,
-            "from_start": position == 0.0, "return_result": true
-        });
-        let mut result_path = format!("/msx/vlc-result/{id}/{session}");
-        if let Some(mount) = &app.shield_series {
-            let selected = match &query.subtitle {
-                Some(key) => movie_file.sidecars.get_key_value(key),
-                None => movie_file.sidecars.first_key_value(),
-            };
-            if let Some((_, track)) = selected {
-                extra["subtitles_location"] = json!(mount.join(&track.file));
+    tokio::task::block_in_place(|| {
+        let movie_file = movie_files(&app, &id)?;
+        let session = Uuid::new_v4().simple().to_string();
+        let mut db = app.database();
+        let title = if let Some(entry) = catalog::entries(&db, &app.profile, Some(&id))
+            .map_err(internal)?
+            .pop()
+        {
+            entry.movie.title
+        } else {
+            db.query_row(
+                "SELECT title FROM personal WHERE id=? AND kind='clip'",
+                [&id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?
+        };
+        let position =
+            catalog::begin_playback(&mut db, &app.profile, &id, &session).map_err(internal)?;
+        let file_url = asset_url(&app, "movie", &id, &movie_file.video);
+        if query.player == Player::Vlc {
+            let mut extra = json!({
+                "title": title, "position": (position * 1000.0).round() as i32,
+                "from_start": position == 0.0, "return_result": true
+            });
+            let mut result_path = format!("/msx/vlc-result/{id}/{session}");
+            if let Some(mount) = &app.shield_series {
+                let selected = match &query.subtitle {
+                    Some(key) => movie_file.sidecars.get_key_value(key),
+                    None => movie_file.sidecars.first_key_value(),
+                };
+                if let Some((_, track)) = selected {
+                    extra["subtitles_location"] = json!(mount.join(&track.file));
+                }
+                if let Some(key) = &query.subtitle
+                    && valid_track_key(key)
+                {
+                    result_path.push_str(&format!("?subtitle={key}"));
+                }
             }
-            if let Some(key) = &query.subtitle
-                && valid_track_key(key)
-            {
-                result_path.push_str(&format!("?subtitle={key}"));
-            }
-        }
-        return Ok(msx_action(json!({
+            return Ok(msx_action(json!({
             "action": format!("interaction:load:{}/msx/vlc.html", app.base),
             "data": {
                 "resultPath": result_path,
@@ -482,70 +563,71 @@ async fn play(
                 }
             }
         } )));
-    }
-    let progress_url = format!("{}/msx/progress/{id}/{session}", app.base);
+        }
+        let progress_url = format!("{}/msx/progress/{id}/{session}", app.base);
 
-    let mut properties = Map::new();
-    properties.insert(
-        "resume:position".to_owned(),
-        json!(if position > 0.0 {
-            position.floor().to_string()
-        } else {
-            "none".to_owned()
-        }),
-    );
-    for key in [
-        "pause",
-        "stop",
-        "background",
-        "back",
-        "end",
-        "15t",
-        "10%",
-        "25%",
-        "50%",
-        "75%",
-        "90%",
-    ] {
+        let mut properties = Map::new();
         properties.insert(
-            format!("trigger:{key}"),
-            json!(format!("execute:video:silent:accurate:{progress_url}")),
+            "resume:position".to_owned(),
+            json!(if position > 0.0 {
+                position.floor().to_string()
+            } else {
+                "none".to_owned()
+            }),
         );
-    }
-    if movie_file.series {
-        properties.insert(
-            "trigger:complete".into(),
-            json!(format!(
-                "execute:{}/msx/complete/{id}/{session}?player={}",
-                app.base,
-                query.player.name()
-            )),
-        );
-    }
-    let action = if query.player == Player::Html5x {
-        properties.insert("button:content:icon".into(), json!("tune"));
-        properties.insert(
-            "button:content:action".into(),
-            json!("panel:request:player:options"),
-        );
-        for (language, subtitle) in &movie_file.subtitles {
+        for key in [
+            "pause",
+            "stop",
+            "background",
+            "back",
+            "end",
+            "15t",
+            "10%",
+            "25%",
+            "50%",
+            "75%",
+            "90%",
+        ] {
             properties.insert(
-                format!("html5x:subtitle:{language}:{}", subtitle.label),
-                json!(format!("{}/media/subtitle/{id}/{language}.vtt", app.base)),
+                format!("trigger:{key}"),
+                json!(format!("execute:video:silent:accurate:{progress_url}")),
             );
         }
-        format!(
-            "video:plugin:{}/msx/html5x.html?url={}",
-            app.base,
-            utf8_percent_encode(&file_url, NON_ALPHANUMERIC)
-        )
-    } else {
-        format!("video:{file_url}")
-    };
-    Ok(msx_action(json!({
-        "action": action,
-        "data": { "id": id, "playerLabel": title, "properties": properties }
-    })))
+        if movie_file.series {
+            properties.insert(
+                "trigger:complete".into(),
+                json!(format!(
+                    "execute:{}/msx/complete/{id}/{session}?player={}",
+                    app.base,
+                    query.player.name()
+                )),
+            );
+        }
+        let action = if query.player == Player::Html5x {
+            properties.insert("button:content:icon".into(), json!("tune"));
+            properties.insert(
+                "button:content:action".into(),
+                json!("panel:request:player:options"),
+            );
+            for (language, subtitle) in &movie_file.subtitles {
+                properties.insert(
+                    format!("html5x:subtitle:{language}:{}", subtitle.label),
+                    json!(format!("{}/media/subtitle/{id}/{language}.vtt", app.base)),
+                );
+            }
+            format!(
+                "video:plugin:{}/msx/html5x.html?url={}",
+                app.base,
+                utf8_percent_encode(&file_url, NON_ALPHANUMERIC)
+            )
+        } else {
+            format!("video:{file_url}")
+        };
+        Ok(msx_action(json!({
+            "action": action,
+            "data": { "id": id, "playerLabel": title, "properties": properties }
+        })))
+    })
 }
 
 async fn vlc_plugin() -> Html<&'static str> {
@@ -580,51 +662,53 @@ async fn vlc_result(
     Query(query): Query<PlayerQuery>,
     Json(result): Json<VlcResult>,
 ) -> ApiResult<Response> {
-    if result.event != "app:result" || result.id != session {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    if result.code == -1
-        && let Some(VlcProgress {
-            extra_position: Some(position),
-            extra_duration: Some(duration),
-        }) = result.extra
-        && position >= 0
-        && duration >= 0
-    {
-        let ended = if duration == 0 {
-            position == 0
-        } else {
-            position >= duration
-        };
-        if duration > 0 || ended {
-            let db = app.db.lock().expect("pilot database lock");
-            let saved = catalog::save_playback(
-                &db,
-                &app.profile,
-                &id,
-                &session,
-                position.min(duration) as f64 / 1000.0,
-                (duration > 0).then_some(duration as f64 / 1000.0),
-                ended,
-            )
-            .map_err(internal)?;
-            if saved
-                && ended
-                && let Some(next) = crate::series::next(&db, &id)?
-            {
-                let suffix = query
-                    .subtitle
-                    .filter(|key| valid_track_key(key))
-                    .map(|key| format!("&subtitle={key}"))
-                    .unwrap_or_default();
-                return Ok(Json(
+    tokio::task::block_in_place(|| {
+        if result.event != "app:result" || result.id != session {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if result.code == -1
+            && let Some(VlcProgress {
+                extra_position: Some(position),
+                extra_duration: Some(duration),
+            }) = result.extra
+            && position >= 0
+            && duration >= 0
+        {
+            let ended = if duration == 0 {
+                position == 0
+            } else {
+                position >= duration
+            };
+            if duration > 0 || ended {
+                let db = app.database();
+                let saved = catalog::save_playback(
+                    &db,
+                    &app.profile,
+                    &id,
+                    &session,
+                    position.min(duration) as f64 / 1000.0,
+                    (duration > 0).then_some(duration as f64 / 1000.0),
+                    ended,
+                )
+                .map_err(internal)?;
+                if saved
+                    && ended
+                    && let Some(next) = crate::series::next(&db, &id)?
+                {
+                    let suffix = query
+                        .subtitle
+                        .filter(|key| valid_track_key(key))
+                        .map(|key| format!("&subtitle={key}"))
+                        .unwrap_or_default();
+                    return Ok(Json(
                     json!({"action": format!("execute:{}/msx/play/{next}?player=vlc{suffix}", app.base)}),
                 )
                 .into_response());
+                }
             }
         }
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
 }
 
 #[derive(Deserialize)]
@@ -650,24 +734,32 @@ async fn complete(
     Path((id, session)): Path<(String, String)>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().unwrap();
-    if !is_episode(&db, &id)? {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let saved = catalog::save_playback(&db, &app.profile, &id, &session, 0.0, None, true)
-        .map_err(internal)?;
-    let action = if !saved {
-        "[]".into()
-    } else if let Some(next) = crate::series::next(&db, &id)? {
-        format!(
-            "execute:{}/msx/play/{next}?player={}",
-            app.base,
-            query.player.name()
-        )
-    } else {
-        "player:stop".into()
-    };
-    Ok(msx_action(json!({"action":action})))
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        if !is_episode(&db, &id)? {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let saved = db
+            .execute(
+                "UPDATE playback SET watched=1,position=0,session=''
+             WHERE profile=?1 AND movie=?2 AND session IN (?3,'ended:'||?3)",
+                rusqlite::params![app.profile, id, session],
+            )
+            .map_err(internal)?
+            > 0;
+        let action = if !saved {
+            "[]".into()
+        } else if let Some(next) = crate::series::next(&db, &id)? {
+            format!(
+                "execute:{}/msx/play/{next}?player={}",
+                app.base,
+                query.player.name()
+            )
+        } else {
+            "player:stop".into()
+        };
+        Ok(msx_action(json!({"action":action})))
+    })
 }
 
 fn is_episode(db: &Connection, id: &str) -> ApiResult<bool> {
@@ -679,31 +771,41 @@ async fn progress(
     Path((id, session)): Path<(String, String)>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
-    let report: ProgressReport =
-        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if let Some(data) = report.video.and_then(|video| video.data) {
-        let duration = data
-            .duration
-            .filter(|value| value.is_finite() && *value > 0.0);
-        let position = data
-            .position
-            .filter(|value| value.is_finite() && *value >= 0.0);
-        if let (Some(position), Some(duration)) = (position, duration) {
-            let db = app.db.lock().expect("pilot database lock");
-            let ended = (data.ended || position >= duration) && !is_episode(&db, &id)?;
-            catalog::save_playback(
-                &db,
-                &app.profile,
-                &id,
-                &session,
-                position.min(duration),
-                Some(duration),
-                ended,
-            )
-            .map_err(internal)?;
+    tokio::task::block_in_place(|| {
+        let report: ProgressReport =
+            serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+        if let Some(data) = report.video.and_then(|video| video.data) {
+            let duration = data
+                .duration
+                .filter(|value| value.is_finite() && *value > 0.0);
+            let position = data
+                .position
+                .filter(|value| value.is_finite() && *value >= 0.0);
+            if let (Some(position), Some(duration)) = (position, duration) {
+                let db = app.database();
+                let ended = data.ended || position >= duration;
+                if ended && is_episode(&db, &id)? {
+                    db.execute(
+                        "UPDATE playback SET watched=1,position=0,duration=?1,session='ended:'||session
+                         WHERE profile=?2 AND movie=?3 AND session=?4",
+                        rusqlite::params![duration, app.profile, id, session],
+                    ).map_err(internal)?;
+                    return Ok(msx_action(json!({"action":"[]"})));
+                }
+                catalog::save_playback(
+                    &db,
+                    &app.profile,
+                    &id,
+                    &session,
+                    position.min(duration),
+                    Some(duration),
+                    ended,
+                )
+                .map_err(internal)?;
+            }
         }
-    }
-    Ok(msx_action(json!({ "action": "[]" })))
+        Ok(msx_action(json!({ "action": "[]" })))
+    })
 }
 
 pub(crate) fn msx_action(data: Value) -> Json<Value> {
@@ -727,9 +829,7 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
         return crate::personal::clip(app, id);
     }
     let assets: String = app
-        .db
-        .lock()
-        .unwrap()
+        .database()
         .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
             r.get(0)
         })
@@ -768,7 +868,7 @@ async fn movie_file(
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let movie = movie_files(&app, id)?;
+    let movie = tokio::task::block_in_place(|| movie_files(&app, id))?;
     serve_asset(&file, &movie.video, req).await
 }
 
@@ -777,7 +877,7 @@ async fn subtitle_file(
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let language = file.strip_suffix(".vtt").ok_or(StatusCode::NOT_FOUND)?;
-    let files = movie_files(&app, &id)?;
+    let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
     let track = files.subtitles.get(language).ok_or(StatusCode::NOT_FOUND)?;
     let size = tokio::fs::metadata(&track.file)
         .await
@@ -802,19 +902,14 @@ fn srt_to_vtt(text: &str) -> String {
     let mut vtt = String::from("WEBVTT\n\n");
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     for line in normalized.lines() {
-        if let Some((start, end)) = line.split_once(" --> ")
-            && start.len() == 12
-            && end.len() >= 12
-            && start
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_digit())
-            && start.as_bytes()[8] == b','
-            && end.as_bytes()[8] == b','
-        {
-            vtt.push_str(&start.replace(',', "."));
-            vtt.push_str(" --> ");
-            vtt.push_str(&end.replacen(',', ".", 1));
+        static TIMING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^\s*(\d+):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{3})(.*)$").unwrap()
+        });
+        if let Some(t) = TIMING.captures(line) {
+            vtt.push_str(&format!(
+                "{:0>2}:{}:{}.{} --> {:0>2}:{}:{}.{}{}",
+                &t[1], &t[2], &t[3], &t[4], &t[5], &t[6], &t[7], &t[8], &t[9]
+            ));
         } else {
             vtt.push_str(line);
         }
@@ -829,7 +924,7 @@ async fn poster_file(
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let files = movie_files(&app, id)?;
+    let files = tokio::task::block_in_place(|| movie_files(&app, id))?;
     let poster = files.poster.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     if let Some(remote) = files.jellyfin_id
         && poster.starts_with(&app.artwork)
@@ -838,9 +933,12 @@ async fn poster_file(
             return Err(StatusCode::NOT_FOUND);
         }
         let connection =
-            crate::importer::jellyfin::connection(&app.db.lock().unwrap()).map_err(internal)?;
+            tokio::task::block_in_place(|| crate::importer::jellyfin::connection(&app.database()))
+                .map_err(internal)?;
+        static POSTERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         return crate::personal::cached_jpeg(
             poster.clone(),
+            &POSTERS,
             move |temp| crate::importer::jellyfin::poster(connection, &remote, temp),
             req,
         )
@@ -888,4 +986,29 @@ pub(crate) async fn serve_asset(file: &str, path: &PathBuf, req: Request) -> Api
 pub(crate) fn internal(error: impl std::fmt::Display) -> StatusCode {
     eprintln!("Pilot request failed: {error}");
     StatusCode::INTERNAL_SERVER_ERROR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_ports_and_long_resume() {
+        assert_eq!(normalize_authority("NAS:80", 80).as_deref(), Some("nas"));
+        assert_eq!(
+            normalize_authority("[::1]:443", 443).as_deref(),
+            Some("[::1]")
+        );
+        assert_eq!(
+            normalize_authority("nas:8090", 80).as_deref(),
+            Some("nas:8090")
+        );
+        assert_eq!(playback_footer(5405.9, false, None), "Resume at 1:30:05");
+    }
+    #[test]
+    fn srt_with_short_hours_and_variable_whitespace() {
+        assert_eq!(
+            srt_to_vtt("1\r\n 0:00:03,000  -->\t1:02:04,050 align:start\r\nHej, ven"),
+            "WEBVTT\n\n1\n00:00:03.000 --> 01:02:04.050 align:start\nHej, ven\n"
+        );
+    }
 }

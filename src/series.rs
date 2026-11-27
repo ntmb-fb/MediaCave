@@ -54,15 +54,17 @@ pub(crate) async fn shows(
     State(app): App,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().unwrap();
-    let mut shows = BTreeMap::new();
-    for e in episodes(&db, &app.profile, None)? {
-        shows.entry((e.show.to_lowercase(),e.show_id.clone())).or_insert_with(|| json!({
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let mut shows = BTreeMap::new();
+        for e in episodes(&db, &app.profile, None)? {
+            shows.entry((e.show.to_lowercase(),e.show_id.clone())).or_insert_with(|| json!({
             "title": e.show, "icon": "live-tv",
             "action": format!("content:{}/msx/show/{}/details?player={}", app.base, e.show_id, query.navigation())
         }));
-    }
-    Ok(Json(page("TV Shows", shows.into_values().collect())))
+        }
+        Ok(Json(page("TV Shows", shows.into_values().collect())))
+    })
 }
 
 pub(crate) async fn seasons(
@@ -70,18 +72,20 @@ pub(crate) async fn seasons(
     Path(show): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().unwrap();
-    let episodes = episodes(&db, &app.profile, Some(&show))?;
-    let title = &episodes.first().ok_or(StatusCode::NOT_FOUND)?.show;
-    let mut counts = BTreeMap::<u32, usize>::new();
-    for e in &episodes {
-        *counts.entry(e.season).or_default() += 1;
-    }
-    let items = counts.into_iter().map(|(season, count)| json!({
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let episodes = episodes(&db, &app.profile, Some(&show))?;
+        let title = &episodes.first().ok_or(StatusCode::NOT_FOUND)?.show;
+        let mut counts = BTreeMap::<u32, usize>::new();
+        for e in &episodes {
+            *counts.entry(e.season).or_default() += 1;
+        }
+        let items = counts.into_iter().map(|(season, count)| json!({
         "title": season_label(season), "titleFooter": format!("{count} episodes"),
         "action": format!("content:{}/msx/show/{show}/{season}?player={}", app.base, query.navigation())
     })).collect();
-    Ok(Json(page(title, items)))
+        Ok(Json(page(title, items)))
+    })
 }
 
 fn season_label(season: u32) -> String {
@@ -97,51 +101,55 @@ pub(crate) async fn season(
     Path((show, season)): Path<(String, u32)>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let db = app.db.lock().unwrap();
-    let episodes: Vec<_> = episodes(&db, &app.profile, Some(&show))?
-        .into_iter()
-        .filter(|e| e.season == season)
-        .collect();
-    let title = format!(
-        "{} · {}",
-        episodes.first().ok_or(StatusCode::NOT_FOUND)?.show,
-        season_label(season)
-    );
-    let all_watched = episodes.iter().all(|e| e.watched);
-    let mut items = Vec::new();
-    for e in episodes {
-        let play = format!(
-            "content:{}/msx/details/{}?player={}",
-            app.base,
-            e.id,
-            query.navigation()
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let episodes: Vec<_> = episodes(&db, &app.profile, Some(&show))?
+            .into_iter()
+            .filter(|e| e.season == season)
+            .collect();
+        let title = format!(
+            "{} · {}",
+            episodes.first().ok_or(StatusCode::NOT_FOUND)?.show,
+            season_label(season)
         );
-        let mut item = json!({"title":format!("E{:02} · {}",e.number,e.title),
+        let all_watched = episodes.iter().all(|e| e.watched);
+        let mut items = Vec::new();
+        for e in episodes {
+            let play = format!(
+                "content:{}/msx/details/{}?player={}",
+                app.base,
+                e.id,
+                query.navigation()
+            );
+            let mut item = json!({"title":format!("E{:02} · {}",e.number,e.title),
             "titleFooter":playback_footer(e.position,e.watched,None), "action":play});
-        if app.shield_series.is_some() && (query.shield || query.player == crate::tv::Player::Vlc) {
-            let tracks: BTreeMap<String, crate::catalog::Subtitle> =
-                serde_json::from_str(&e.sidecars).map_err(internal)?;
-            if !tracks.is_empty() {
-                let options: Vec<_> = tracks
-                    .into_iter()
-                    .map(|(key, track)| {
-                        json!({
-                            "title":track.label, "action": format!("{play}&subtitle={key}")
+            if app.shield_series.is_some()
+                && (query.shield || query.player == crate::tv::Player::Vlc)
+            {
+                let tracks: BTreeMap<String, crate::catalog::Subtitle> =
+                    serde_json::from_str(&e.sidecars).map_err(internal)?;
+                if !tracks.is_empty() {
+                    let options: Vec<_> = tracks
+                        .into_iter()
+                        .map(|(key, track)| {
+                            json!({
+                                "title":track.label, "action": format!("{play}&subtitle={key}")
+                            })
                         })
-                    })
-                    .collect();
-                item["options"] = json!({"headline":"Play with subtitles","items":options});
+                        .collect();
+                    item["options"] = json!({"headline":"Play with subtitles","items":options});
+                }
             }
+            items.push(item);
         }
-        items.push(item);
-    }
-    let label = if all_watched {
-        "Mark season unwatched"
-    } else {
-        "Mark season watched"
-    };
-    items.push(json!({"title":label,"icon":"check","action":crate::details::watched_action(&app.base,&format!("show/{show}"),all_watched,Some(season))}));
-    Ok(Json(page(&title, items)))
+        let label = if all_watched {
+            "Mark season unwatched"
+        } else {
+            "Mark season watched"
+        };
+        items.push(json!({"title":label,"icon":"check","action":crate::details::watched_action(&app.base,&format!("show/{show}"),all_watched,Some(season))}));
+        Ok(Json(page(&title, items)))
+    })
 }
 
 pub(crate) fn next(db: &Connection, id: &str) -> ApiResult<Option<String>> {
