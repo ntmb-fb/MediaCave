@@ -12,7 +12,14 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <header>MediaCave</header>
 <main>
 <h1>Library settings</h1>
-<form id="login"><p>Enter the token set in the container’s <code>MEDIACAVE_SETTINGS_TOKEN</code> environment variable.</p><div class="bar"><label for="token">Settings token</label><input id="token" type="password" autocomplete="current-password" required><button class="primary">Open library</button></div></form>
+<article>
+<form id="jellyfin"><h2>Jellyfin</h2>
+<p>Fill missing movie information and posters from your Jellyfin library.</p>
+<label for="serverUrl">Server URL</label><div class="bar"><input id="serverUrl" type="url" placeholder="http://192.168.8.26:8096" required></div>
+<label for="apiKey">Jellyfin API key</label><div class="bar"><input id="apiKey" type="password" autocomplete="off"></div>
+<div class="bar"><button id="saveConnection" class="primary" disabled>Save Jellyfin</button><button id="disconnect" type="button" hidden>Disconnect</button><small id="connectionStatus" role="status"></small></div>
+</form></article>
+<p id="emptySources" hidden>Mount a media share in Container Manager to choose folders here.</p>
 <div id="panel" hidden>
 <div class="bar"><label for="sources">Media source</label><select id="sources"></select><small id="mount"></small></div>
 <article>
@@ -26,18 +33,18 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 </article>
 </div>
 <p id="status" role="status"></p>
-<footer><details><summary>Set up folders with AI</summary><p>Connect Claude Desktop or AGY to <code>/mcp/settings</code> with your settings token. For a local stdio connection, download the Node.js bridge and configure its URL and token in your client.</p><a href="/settings/mcp-client.mjs" download>Download MCP bridge</a></details></footer>
+<footer><details><summary>Set up folders with AI</summary>
+<form id="mcpAccess"><p>A token gives your MCP client access to folder settings.</p><label for="mcpToken">MCP token</label><div class="bar"><input id="mcpToken" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required><button id="saveMcp" disabled>Save MCP token</button><button id="disableMcp" type="button" hidden>Disable MCP access</button></div><small id="mcpStatus" role="status"></small></form><p>Connect Claude Desktop or AGY to <code>/mcp/settings</code> with your MCP token. For a local stdio connection, download the Node.js bridge and configure its URL and token in your client.</p><a href="/settings/mcp-client.mjs" download>Download MCP bridge</a></details></footer>
 </main>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
-let token='',source,path='',draft,generation=0,timer,saving=false;
+let connections,source,path='',draft,generation=0,timer,saving=false;
 const drafts=new Map();
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 async function call(method,args={}){
- const r=await fetch('/settings/api/'+method,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args)});
- if(r.status===401)throw Error('Check the settings token and try again.');
- if(r.status===503)throw Error('Set MEDIACAVE_SETTINGS_TOKEN on the container to enable settings.');
+ const r=await fetch('/settings/api/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});
+ if(r.status===403)throw Error('Open settings at the server’s configured base URL.');
  const data=await r.json(); if(!r.ok)throw Error(data.error||'Request failed.');return data;
 }
 function message(error){el('status').textContent=error.message;}
@@ -73,13 +80,37 @@ function changeSource(){
 async function load(){
  const previous=source?.source;
  const {sources}=await call('get_library_settings');
- if(!sources.length)throw Error('Mount a media source in Container Manager and restart MediaCave.');
+ el('emptySources').hidden=!!sources.length;el('panel').hidden=!sources.length;if(!sources.length)return;
  el('sources').replaceChildren();
  for(const item of sources){const option=new Option(item.label,item.source);option.item=item;el('sources').add(option);}
  if(previous&&sources.some(s=>s.source===previous))el('sources').value=previous;
- changeSource();el('login').hidden=true;el('panel').hidden=false;
+ changeSource();
 }
-el('login').onsubmit=async e=>{e.preventDefault();token=el('token').value;try{await load();el('token').value='';}catch(error){message(error);}};
+function displayConnection(data){
+ connections=data;el('serverUrl').value=data.url;el('apiKey').value='';
+ el('apiKey').placeholder=data.has_key?'Saved key':'Enter the key from Jellyfin';
+ el('disconnect').hidden=!data.url&&!data.has_key;el('saveConnection').disabled=false;
+ el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;el('saveMcp').disabled=false;
+ el('mcpStatus').textContent=data.mcp_enabled?'MCP access enabled':'MCP access disabled';
+}
+async function saveConnection(disconnect){
+ try{
+ const data=await call('save_jellyfin',{revision:connections.revision,url:disconnect?'':el('serverUrl').value,api_key:disconnect?null:el('apiKey').value||null});
+ displayConnection(data);el('connectionStatus').textContent=disconnect?'Disconnected.':'Saved. The movie importer will use this connection.';
+ }catch(e){el('connectionStatus').textContent=e.message;}
+}
+el('jellyfin').onsubmit=e=>{e.preventDefault();saveConnection(false);};
+el('disconnect').onclick=()=>saveConnection(true);
+async function saveMcp(disable){
+ try{
+ const data=await call('save_mcp_access',{revision:connections.mcp_revision,token:disable?'':el('mcpToken').value});
+ connections.mcp_revision=data.mcp_revision;el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;
+ el('mcpStatus').textContent=data.mcp_enabled?'Saved. Use this token in your MCP client.':'MCP access disabled';
+ }catch(e){el('mcpStatus').textContent=e.message;}
+}
+el('mcpAccess').onsubmit=e=>{e.preventDefault();saveMcp(false);};el('disableMcp').onclick=()=>saveMcp(true);
+call('get_connections').then(displayConnection).catch(message);
+load().catch(message);
 el('sources').onchange=changeSource;
 el('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');render();};
 for(const [id,value] of [['all',true],['none',false]])el(id).onclick=()=>{draft.select_all=value;draft.rules={};render();};

@@ -10,29 +10,43 @@ use std::{
     time::Duration,
 };
 
+pub struct ConnectionInfo {
+    pub revision: i64,
+    url: String,
+    key: String,
+}
+pub fn connection(db: &rusqlite::Connection) -> rusqlite::Result<ConnectionInfo> {
+    db.query_row(
+        "SELECT url,api_key,jellyfin_revision FROM server_connections WHERE id=1",
+        [],
+        |r| {
+            Ok(ConnectionInfo {
+                url: r.get(0)?,
+                key: r.get(1)?,
+                revision: r.get(2)?,
+            })
+        },
+    )
+}
+pub fn revision(db: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT jellyfin_revision FROM server_connections WHERE id=1",
+        [],
+        |r| r.get(0),
+    )
+}
 struct Client {
     url: String,
     key: String,
     agent: ureq::Agent,
 }
 impl Client {
-    fn from_env() -> Result<Option<Self>> {
-        let url = std::env::var("MEDIACAVE_JELLYFIN_URL")
-            .unwrap_or_default()
-            .trim_end_matches('/')
-            .to_owned();
-        let key = std::env::var("MEDIACAVE_JELLYFIN_API_KEY").unwrap_or_default();
+    fn new(info: ConnectionInfo) -> Result<Option<Self>> {
+        let ConnectionInfo { url, key, .. } = info;
         if url.is_empty() || key.is_empty() {
             return Ok(None);
         }
-        let uri: axum::http::Uri = url.parse()?;
-        ensure!(
-            matches!(uri.scheme_str(), Some("http" | "https"))
-                && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
-                && uri.query().is_none()
-                && !url.contains('#'),
-            "Invalid Jellyfin URL"
-        );
+        crate::connections::validate_url(&url)?;
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(10)))
@@ -140,8 +154,8 @@ pub struct Movie {
     pub tag: Option<String>,
 }
 
-pub fn library(cache: &Path) -> Result<HashMap<String, Option<Arc<Movie>>>> {
-    let Some(client) = Client::from_env()? else {
+pub fn library(cache: &Path, info: ConnectionInfo) -> Result<HashMap<String, Option<Arc<Movie>>>> {
+    let Some(client) = Client::new(info)? else {
         return Ok(HashMap::new());
     };
     fs::create_dir_all(cache)?;
@@ -197,9 +211,9 @@ pub fn library(cache: &Path) -> Result<HashMap<String, Option<Arc<Movie>>>> {
 pub fn valid_id(id: &str) -> bool {
     (32..=36).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
-pub fn poster(id: &str, dest: &Path) -> Result<()> {
+pub fn poster(info: ConnectionInfo, id: &str, dest: &Path) -> Result<()> {
     ensure!(valid_id(id), "Invalid Jellyfin poster ID");
-    let client = Client::from_env()?.context("Jellyfin is unavailable")?;
+    let client = Client::new(info)?.context("Jellyfin is unavailable")?;
     let bytes = client.get(
         &format!("/Items/{id}/Images/Primary?format=Jpg&maxWidth=720"),
         5 * 1024 * 1024,

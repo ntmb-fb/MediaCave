@@ -33,7 +33,14 @@ pub(super) fn run(path: &Path, roots: &BTreeMap<String, PathBuf>) -> Result<()> 
                 eprintln!("Album scan {source}: {e}");
             }
         }
-        wait(&db, &versions, Instant::now() + Duration::from_secs(300))?;
+        wait(Instant::now() + Duration::from_secs(300), || {
+            for (key, rev) in &versions {
+                if policy::revision(&db, key)? != *rev {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
     }
 }
 fn scan(

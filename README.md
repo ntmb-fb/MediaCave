@@ -24,7 +24,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 ## Run on an Intel NAS with Docker
 
 Use the `linux/amd64` image from Docker Hub. Set `DOCKERHUB_NAME` to the Docker Hub account used for the release.
-Copy your pilot catalog and sample media to the NAS.
+To use the optional sample catalog, copy its JSON file and media to the NAS.
 Replace the paths and the IP address in this example with your own.
 
 ```sh
@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.4.0" serve \
+  "$DOCKERHUB_NAME/mediacave:0.4.1" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -48,7 +48,11 @@ If the Docker Hub repository is private, run `docker login` before starting the 
 In Synology Container Manager, map the film share to `/film` with read-only access.
 If you previously mapped only `/volume1/film/T` to `/film/T`, replace that mount with `/volume1/film` at `/film`.
 This keeps each existing movie at the same path relative to the library root.
-Keep your pilot mounts, server command, and existing named volume at `/state` to retain resume and watched history.
+Keep the existing named volume at `/state` to retain resume and watched history.
+With 0.4.1, a library that uses NAS imports can run without the optional pilot mounts.
+To retire the samples, remove the `/media` and pilot catalog mounts from the container.
+Check that movies from `/film` appear before deleting any sample copies.
+Keep original media in the film share, including the T folder. Removing a bind mount leaves the source files on the NAS.
 
 | Media source | Example NAS folder | Container mount (read-only) |
 | --- | --- | --- |
@@ -83,9 +87,13 @@ The importer reads original movie files. Both TVs continue to stream those files
 
 ## Fill missing movie information with Jellyfin
 
-Set `MEDIACAVE_JELLYFIN_URL` to the Jellyfin server address reachable from the container.
-For example, use `http://192.168.8.26:8096` if Jellyfin uses port 8096 on that NAS.
-Create an API key in the Jellyfin dashboard and set `MEDIACAVE_JELLYFIN_API_KEY` in the container environment.
+1. Open `/settings` at the MediaCave base URL.
+2. Under **Jellyfin**, enter the server URL. For example, enter `http://192.168.8.26:8096` if Jellyfin uses that address.
+3. Create an API key in the Jellyfin dashboard. Enter the key in **Jellyfin API key**.
+4. Select **Save Jellyfin**. MediaCave applies the change while it runs.
+   To stop enrichment, select **Disconnect**.
+
+MediaCave stores these settings in the state volume. On the first upgrade, it imports existing container values from `MEDIACAVE_JELLYFIN_URL` and `MEDIACAVE_JELLYFIN_API_KEY`.
 MediaCave matches movie paths across the two libraries. It reads local NFO fields and posters first.
 It fills missing fields from Jellyfin and caches requested Jellyfin posters in the state volume.
 The TVs stream the original files from MediaCave.
@@ -100,17 +108,19 @@ Open **Home videos** for the HomeVideos and Misc folders. Each clip has a househ
 
 ## Choose folders in MediaCave
 
-1. Set `MEDIACAVE_SETTINGS_TOKEN` to a private random token in the container environment.
-2. Open `/settings` at the server's configured base URL on your trusted LAN, then enter the token.
-3. Choose a media source. **Select all** includes all current and future subfolders and clears folder exceptions for that source.
+Open `/settings` at the server's configured base URL. Anyone who can reach this page on your LAN can change the settings.
+
+1. Choose a media source. **Select all** includes all current and future subfolders and clears folder exceptions for that source.
    **Clear selection** lets you start with an empty selection. Open folders to include or exclude individual branches.
-4. To restrict the selection further, enter a regular expression (Rust regex syntax). For example, `^(Trip|Family)(/|$)` includes files under Trip and Family.
+2. To restrict the selection further, enter a regular expression (Rust regex syntax). For example, `^(Trip|Family)(/|$)` includes files under Trip and Family.
    The expression matches the full relative path of the containing folder. Use `^\.$` to match only the source root.
-5. Select **Save selection**. The importer applies the change automatically. Folder choices persist in the state volume.
+3. Select **Save selection**. The importer applies the change automatically. Folder choices persist in the state volume.
    To make a new NAS share available, mount it in Container Manager first.
 
 ### Configure folders with Claude Desktop or AGY
 
+On the settings page, open **Set up folders with AI**. Enter a private token and select **Save MCP token**.
+If you used `MEDIACAVE_SETTINGS_TOKEN` in 0.4.0, MediaCave imports it for existing MCP clients.
 Download the MCP bridge from the settings page or use `examples/mediacave-settings-mcp.mjs` in the release archive.
 Add this entry inside the client's `mcpServers` object. Use the absolute paths to Node.js 20 or newer and the downloaded bridge on your computer.
 Set the URL to your MediaCave base URL followed by `/mcp/settings`.

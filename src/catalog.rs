@@ -87,6 +87,7 @@ pub struct Album {
     pub photos: Vec<Photo>,
 }
 
+#[derive(Default)]
 pub struct Library {
     pub movies: BTreeMap<String, MovieFiles>,
     pub albums: BTreeMap<String, Album>,
@@ -107,6 +108,12 @@ pub struct CatalogEntry {
 
 impl Library {
     pub fn load(root: &Path, manifest_path: &Path, db_path: &Path) -> Result<(Self, Vec<Movie>)> {
+        if root == Path::new("/media")
+            && manifest_path == Path::new("/config/pilot.json")
+            && (!root.try_exists()? || !manifest_path.try_exists()?)
+        {
+            return Ok((Self::default(), Vec::new()));
+        }
         let root = root.canonicalize().context("Open the media directory")?;
         let manifest: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)
             .with_context(|| format!("Read catalog {}", manifest_path.display()))?;

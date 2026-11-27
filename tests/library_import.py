@@ -151,11 +151,14 @@ def check():
 
 
 def check_settings(first):
-    def post(path, payload, token="fixture-admin"):
+    def post(path, payload, token=None, origin=None):
         headers = {
             "Content-Type": "application/json",
-            "Authorization": "Bearer " + token,
         }
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        if origin:
+            headers["Origin"] = origin
         try:
             status, data = fetch(base + path, json.dumps(payload).encode(), headers)
             return status, json.loads(data)
@@ -169,9 +172,19 @@ def check_settings(first):
         return post(
             "/mcp/settings",
             {"jsonrpc": "2.0", "id": 3, "method": method, "params": params},
+            "fixture-admin" if first else "new-fixture-token-for-ai",
         )[1]["result"]
 
     assert b"Select all" in fetch(base + "/settings")[1]
+    saved = api("get_connections", {})[1]
+    jelly_url = saved["url"]
+    assert jelly_url.endswith("/jellyfin") and saved["has_key"] and saved["mcp_enabled"]
+    assert "fixture-key" not in json.dumps(saved)
+    assert (
+        post("/settings/api/get_connections", {}, origin="http://elsewhere.invalid")[0]
+        == 403
+    )
+    assert post("/mcp/settings", {})[0] == 401
     assert post("/mcp/settings", {}, "wrong")[0] == 401
     tools = rpc("tools/list", {})["tools"]
     assert (
@@ -221,6 +234,36 @@ def check_settings(first):
         env={**env, "MEDIACAVE_SETTINGS_URL": base + "/mcp/settings"},
     )
     assert json.loads(reply)["result"]["tools"] == tools
+
+    assert (
+        api("save_jellyfin", {"url": "http://elsewhere.invalid", "revision": 0})[0]
+        == 400
+    )
+    assert api("save_jellyfin", {"url": jelly_url, "revision": 0})[1]["revision"] == 0
+    assert api("save_jellyfin", {"url": "", "revision": 0})[1]["has_key"] is False
+
+    def local_only():
+        movies = get(base + "/msx/movies.json")["items"]
+        assert "Jellyfin title A" not in {m.get("title") for m in movies}
+        assert any(m.get("title") == "Example" for m in movies)
+
+    wait_for(local_only)
+    assert (
+        api(
+            "save_jellyfin", {"url": jelly_url, "revision": 0, "api_key": "fixture-key"}
+        )[0]
+        == 409
+    )
+    updated = api(
+        "save_jellyfin", {"url": jelly_url, "revision": 1, "api_key": "fixture-key"}
+    )[1]
+    assert updated["has_key"] and updated["revision"] == 2
+    wait_for(lambda: tile(get(base + "/msx/movies.json"), "Jellyfin title A"))
+    assert (
+        api("save_mcp_access", {"revision": 0, "token": "new-fixture-token-for-ai"})[0]
+        == 200
+    )
+    assert post("/mcp/settings", {}, "fixture-admin")[0] == 401
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -293,7 +336,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 "--db",
                 root / "state.sqlite",
             ],
-            env=env,
+            env=env
+            if first
+            else {
+                k: v
+                for k, v in env.items()
+                if k
+                not in {
+                    "MEDIACAVE_SETTINGS_TOKEN",
+                    "MEDIACAVE_JELLYFIN_URL",
+                    "MEDIACAVE_JELLYFIN_API_KEY",
+                }
+            },
         )
         try:
             if first:

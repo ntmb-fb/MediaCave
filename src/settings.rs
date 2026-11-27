@@ -42,30 +42,17 @@ async fn bridge() -> impl IntoResponse {
     )
 }
 
-fn authorize(app: &Pilot, headers: &HeaderMap) -> Result<(), StatusCode> {
+fn check_origin(app: &Pilot, headers: &HeaderMap) -> Result<(), StatusCode> {
     if let Some(origin) = headers.get(header::ORIGIN)
         && origin.as_bytes() != app.base.as_bytes()
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let token = std::env::var("MEDIACAVE_SETTINGS_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let valid = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|s| s.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|s| s == token);
-    if valid {
-        Ok(())
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
-    }
+    Ok(())
 }
 
 async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, StatusCode> {
-    if !matches!(method.as_str(), GET | BROWSE | SET) || !args.is_object() {
+    if !args.is_object() {
         return Ok(json!({"error":"Invalid library settings operation or arguments."}));
     }
     let permit = WORKERS
@@ -82,6 +69,13 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         }
         let mut db = rusqlite::Connection::open(&app.db_path)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        if method == "get_connections" {
+            return Ok(crate::connections::status(&db)?);
+        }
+        if matches!(method.as_str(), "save_jellyfin" | "save_mcp_access") {
+            return Ok(crate::connections::update(&mut db, &method, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+        }
         Ok::<_, anyhow::Error>(
             crate::importer::policy::execute(&mut db, &roots, &method, &args)
                 .unwrap_or_else(|err| json!({"error":err.to_string()})),
@@ -101,7 +95,7 @@ async fn api(
     Path(method): Path<String>,
     Json(args): Json<Value>,
 ) -> Result<Response, StatusCode> {
-    authorize(&app, &headers)?;
+    check_origin(&app, &headers)?;
     let result = execute(app, method, args).await?;
     let status = if result["conflict"] == true {
         StatusCode::CONFLICT
@@ -131,7 +125,17 @@ async fn mcp(
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> Result<Response, StatusCode> {
-    authorize(&app, &headers)?;
+    check_origin(&app, &headers)?;
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if !crate::connections::mcp_authorized(&app.db.lock().unwrap(), token)
+        .map_err(crate::tv::internal)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
     let id = req["id"].clone();
     let Some(method) = req["method"].as_str().filter(|_| req["jsonrpc"] == "2.0") else {
         return Ok(Json(rpc_error(id, -32600, "Invalid request")).into_response());
@@ -149,6 +153,9 @@ async fn mcp(
         "tools/list" => tool_list(),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
+            if !matches!(name, GET | BROWSE | SET) {
+                return Ok(Json(rpc_error(id, -32602, "Unknown library tool")).into_response());
+            }
             let value = execute(
                 app,
                 name.to_owned(),

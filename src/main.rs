@@ -1,4 +1,5 @@
 mod catalog;
+mod connections;
 mod details;
 mod importer;
 mod mcp;
@@ -26,9 +27,9 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value = "http://127.0.0.1:8090")]
         base_url: String,
-        #[arg(long)]
+        #[arg(long, default_value = "/media")]
         media_dir: PathBuf,
-        #[arg(long)]
+        #[arg(long, default_value = "/config/pilot.json")]
         catalog: PathBuf,
         #[arg(long, default_value = "pilot.sqlite")]
         db: PathBuf,

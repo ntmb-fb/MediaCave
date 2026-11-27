@@ -77,13 +77,22 @@ pub(super) fn run(
     loop {
         let (rev, policy) = policy::saved(db, source)?;
         let selection = policy.compile()?;
+        let mut jellyfin_rev = None;
         let remote = if series {
             HashMap::new()
         } else {
-            jellyfin::library(art).unwrap_or_else(|e| {
+            let info = jellyfin::connection(db)?;
+            jellyfin_rev = Some(info.revision);
+            jellyfin::library(art, info).unwrap_or_else(|e| {
                 eprintln!("Jellyfin catalog: {e}");
                 HashMap::new()
             })
+        };
+        let connection_changed = |db: &Connection| -> Result<bool> {
+            match jellyfin_rev {
+                Some(rev) => Ok(jellyfin::revision(db)? != rev),
+                None => Ok(false),
+            }
         };
         let mut scan = Scan {
             db,
@@ -125,7 +134,10 @@ pub(super) fn run(
         let deadline = Instant::now() + Duration::from_secs(300);
         for item in std::mem::take(&mut scan.pending) {
             let _guard = EXTRACTOR.lock().unwrap_or_else(|p| p.into_inner());
-            if policy::revision(scan.db, source)? != rev || Instant::now() >= deadline {
+            if policy::revision(scan.db, source)? != rev
+                || connection_changed(scan.db)?
+                || Instant::now() >= deadline
+            {
                 break;
             }
             match prepare(&item, root, cache) {
@@ -149,7 +161,9 @@ pub(super) fn run(
                 }
             }
         }
-        wait(scan.db, &[(source.to_owned(), rev)], deadline)?;
+        wait(deadline, || {
+            Ok(policy::revision(scan.db, source)? != rev || connection_changed(scan.db)?)
+        })?;
     }
 }
 fn prepare(item: &Pending, root: &Path, cache: &Path) -> Result<Value> {

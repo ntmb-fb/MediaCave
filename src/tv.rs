@@ -121,6 +121,7 @@ pub async fn serve(
         .await
         .context("Bind TV listener")?;
     let db = catalog::open_pilot(db_path, &profile, &movies)?;
+    crate::connections::init(&db)?;
     let film = std::env::var_os("MEDIACAVE_FILM_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -836,9 +837,11 @@ async fn poster_file(
         if !file.ends_with(".jpg") {
             return Err(StatusCode::NOT_FOUND);
         }
+        let connection =
+            crate::importer::jellyfin::connection(&app.db.lock().unwrap()).map_err(internal)?;
         return crate::personal::cached_jpeg(
             poster.clone(),
-            move |temp| crate::importer::jellyfin::poster(&remote, temp),
+            move |temp| crate::importer::jellyfin::poster(connection, &remote, temp),
             req,
         )
         .await;

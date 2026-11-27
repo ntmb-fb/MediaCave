@@ -181,14 +181,9 @@ pub fn start_personal(roots: &BTreeMap<String, PathBuf>, db: &Path) -> Result<()
         })?;
     Ok(())
 }
-fn wait(db: &Connection, versions: &[(String, i64)], deadline: Instant) -> Result<()> {
+fn wait(deadline: Instant, mut changed: impl FnMut() -> Result<bool>) -> Result<()> {
     while Instant::now() < deadline {
-        if versions
-            .iter()
-            .try_fold(false, |changed, (k, v)| -> Result<bool> {
-                Ok(changed || policy::revision(db, k)? != *v)
-            })?
-        {
+        if changed()? {
             break;
         }
         thread::sleep(
