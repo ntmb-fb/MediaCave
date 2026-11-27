@@ -28,6 +28,11 @@ def play(player):
     return json.loads(raw)["response"]["data"]
 
 
+for platform in ("android", "firetv"):
+    menu = json.loads(request("/msx/menu.json?platform=" + platform)[1])["menu"]
+    assert [item["label"] for item in menu] == ["Movies", "Movies in VLC", "Photos"]
+
+
 for _ in range(100):
     items = json.loads(request("/msx/movies.json?player=html5x")[1])["items"]
     matches = [item for item in items if item["title"] == "Test Film"]

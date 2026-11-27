@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.2.0" serve \
+  "$DOCKERHUB_NAME/mediacave:0.2.1" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -56,7 +56,7 @@ Use the actual volume path for your Synology film share. Keep the existing pilot
 To expand later, mount the whole share at `/film`. Keep each existing movie at the same path under `/film`.
 
 MediaCave scans the mounted folders at startup and about every five minutes.
-New movies appear in **Movies**, **Movies in VLC**, and **Movies in Kodi**.
+New movies appear in **Movies** and **Movies in VLC**.
 The importer reads local movie NFO files and poster images when available.
 It skips Synology metadata, extras folders, and files already mounted in the pilot.
 The saved position follows the movie ID across scans and restarts.
@@ -139,21 +139,12 @@ Opening the same movie on another device transfers progress tracking to that dev
 
 ## Select tracks on the Shield
 
-Use **Movies in VLC** or **Movies in Kodi** from the Media Station X menu.
-Install the player you want on the Shield first. Use its audio and subtitle menus during playback.
+Install VLC on the Shield. Open **Movies in VLC** in Media Station X.
+Use VLC's audio and subtitle menus during playback.
 **Two Tracks** contains Dolby Digital 5.1, DTS 5.1, and an embedded English subtitle track.
 
-- **VLC.** Press **Back** to return to Media Station X and save your position.
-- **Kodi.** Install the MediaCave Resume add-on once. It reads the shared position when playback starts.
-  It saves progress during playback and when you stop or finish the movie.
-  In Kodi, use **Stop** before switching back to Media Station X.
-
-Download the Kodi add-on ZIP from the [MediaCave release](https://github.com/ntmb-fb/MediaCave/releases/tag/v0.1.3).
-
-Copy the ZIP to a folder Kodi can read. In Kodi, open **Add-ons → Install from zip file** and select it.
-Kodi may ask you to enable **Unknown sources** for the installation.
-
-To check shared resume, stop **Two Tracks** in VLC or Kodi at 0:20.
+Press **Back** to return to Media Station X and save your position.
+To check shared resume, play **Two Tracks** in VLC and press **Back** at 0:20.
 Open it from **Movies with Subtitles** on the LG. It should resume near 0:20.
 Stop on the LG and check that the Shield resumes from the new position.
 

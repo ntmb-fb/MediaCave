@@ -47,7 +47,6 @@ enum Player {
     Standard,
     Html5x,
     Vlc,
-    Kodi,
 }
 
 impl Player {
@@ -56,7 +55,6 @@ impl Player {
             Self::Standard => "standard",
             Self::Html5x => "html5x",
             Self::Vlc => "vlc",
-            Self::Kodi => "kodi",
         }
     }
 }
@@ -200,11 +198,6 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
             "label": "Movies in VLC",
             "icon": "movie",
             "data": format!("{}/msx/movies.json?player=vlc", app.base)
-        }));
-        menu.push(json!({
-            "label": "Movies in Kodi",
-            "icon": "movie",
-            "data": format!("{}/msx/movies.json?player=kodi", app.base)
         }));
     } else if has_lg_subtitles(&app)? {
         menu.push(json!({
@@ -370,19 +363,6 @@ async fn play(
     let position =
         catalog::begin_playback(&mut db, &app.profile, &id, &session).map_err(internal)?;
     let file_url = asset_url(&app, "movie", &id, &movie_file.video);
-    if query.player == Player::Kodi {
-        return Ok(msx_action(json!({
-            "action": "system:tvx:launch:org.xbmc.kodi",
-            "data": {
-                "uri": format!("{file_url}?mediacave_session={session}&mediacave_resume={}", (position * 1000.0).round() as u64),
-                "type": "video/*",
-                "component": {
-                    "package": "org.xbmc.kodi",
-                    "class": "org.xbmc.kodi.Splash"
-                }
-            }
-        })));
-    }
     if query.player == Player::Vlc {
         return Ok(msx_action(json!({
             "action": format!("interaction:load:{}/msx/vlc.html", app.base),
