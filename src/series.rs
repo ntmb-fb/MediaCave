@@ -59,7 +59,7 @@ pub(crate) async fn shows(
     for e in episodes(&db, &app.profile, None)? {
         shows.entry((e.show.to_lowercase(),e.show_id.clone())).or_insert_with(|| json!({
             "title": e.show, "icon": "live-tv",
-            "action": format!("content:{}/msx/show/{}/details?player={}", app.base, e.show_id, query.player.name())
+            "action": format!("content:{}/msx/show/{}/details?player={}", app.base, e.show_id, query.navigation())
         }));
     }
     Ok(Json(page("TV Shows", shows.into_values().collect())))
@@ -79,7 +79,7 @@ pub(crate) async fn seasons(
     }
     let items = counts.into_iter().map(|(season, count)| json!({
         "title": season_label(season), "titleFooter": format!("{count} episodes"),
-        "action": format!("content:{}/msx/show/{show}/{season}?player={}", app.base, query.player.name())
+        "action": format!("content:{}/msx/show/{show}/{season}?player={}", app.base, query.navigation())
     })).collect();
     Ok(Json(page(title, items)))
 }
@@ -114,11 +114,11 @@ pub(crate) async fn season(
             "content:{}/msx/details/{}?player={}",
             app.base,
             e.id,
-            query.player.name()
+            query.navigation()
         );
         let mut item = json!({"title":format!("E{:02} · {}",e.number,e.title),
             "titleFooter":playback_footer(e.position,e.watched,None), "action":play});
-        if app.shield_series.is_some() && query.player == crate::tv::Player::Vlc {
+        if app.shield_series.is_some() && (query.shield || query.player == crate::tv::Player::Vlc) {
             let tracks: BTreeMap<String, crate::catalog::Subtitle> =
                 serde_json::from_str(&e.sidecars).map_err(internal)?;
             if !tracks.is_empty() {

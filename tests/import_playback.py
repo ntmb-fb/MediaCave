@@ -32,6 +32,20 @@ for platform in ("android", "firetv"):
     menu = json.loads(request("/msx/menu.json?platform=" + platform)[1])["menu"]
     assert [item["label"] for item in menu] == ["Movies", "Movies in VLC", "Photos"]
 
+    movies = json.loads(request(menu[0]["data"].removeprefix(base))[1])["items"]
+    baseline = next(item for item in movies if item["title"] == "Baseline")
+    details = json.loads(
+        request(baseline["action"].removeprefix("content:" + base))[1]
+    )["pages"][0]["items"]
+    payload = json.loads(
+        request(details[0]["action"].removeprefix("execute:" + base), {})[1]
+    )["response"]["data"]
+    assert (
+        "html5x.html" in payload["action"]
+        and payload["data"]["properties"]["button:content:action"]
+        == "panel:request:player:options"
+    )
+    assert details[3]["label"] == "Play in VLC"
 
 for _ in range(100):
     items = json.loads(request("/msx/movies.json?player=html5x")[1])["items"]

@@ -66,6 +66,20 @@ pub(crate) struct PlayerQuery {
     #[serde(default)]
     pub(crate) player: Player,
     pub(crate) subtitle: Option<String>,
+    #[serde(default)]
+    pub(crate) shield: bool,
+    #[serde(default)]
+    all: bool,
+}
+
+impl PlayerQuery {
+    pub(crate) fn navigation(&self) -> String {
+        if self.shield {
+            format!("{}&shield=true", self.player.name())
+        } else {
+            self.player.name().into()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -223,12 +237,18 @@ async fn start(State(app): App) -> Json<Value> {
 }
 
 async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json<Value>> {
+    let shield = matches!(query.platform.as_deref(), Some("android" | "firetv"));
+    let params = if shield {
+        "player=html5x&shield=true"
+    } else {
+        "player=html5x"
+    };
     let mut menu = vec![json!({
         "label": "Movies",
         "icon": "movie",
-        "data": format!("{}/msx/movies.json", app.base)
+        "data": format!("{}/msx/movies.json?{params}&all=true", app.base)
     })];
-    if matches!(query.platform.as_deref(), Some("android" | "firetv")) {
+    if shield {
         menu.push(json!({
             "label": "Movies in VLC",
             "icon": "movie",
@@ -242,12 +262,7 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
         }));
     }
     if app.series.is_some() {
-        let player = if matches!(query.platform.as_deref(), Some("android" | "firetv")) {
-            "vlc"
-        } else {
-            "html5x"
-        };
-        menu.push(json!({"label":"TV Shows","icon":"live-tv","data":format!("{}/msx/shows.json?player={player}",app.base)}));
+        menu.push(json!({"label":"TV Shows","icon":"live-tv","data":format!("{}/msx/shows.json?{params}",app.base)}));
     }
     if !app.library.albums.is_empty() {
         menu.push(json!({
@@ -298,14 +313,14 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
     }
     let items: Vec<_> = entries
         .into_iter()
-        .filter(|entry| query.player != Player::Html5x || display.get(&entry.movie.id).is_some_and(|d| d.1))
+        .filter(|entry| query.all || query.player != Player::Html5x || display.get(&entry.movie.id).is_some_and(|d| d.1))
         .map(|entry| {
             let movie = entry.movie;
             let footer = playback_footer(entry.playback.position_seconds, entry.playback.watched, movie.year);
             let mut item = json!({
                 "title": movie.title,
                 "titleFooter": footer,
-                "action": format!("content:{}/msx/details/{}?player={}", app.base, movie.id, query.player.name()),
+                "action": format!("content:{}/msx/details/{}?player={}", app.base, movie.id, query.navigation()),
             });
             if let Some(poster) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
                 item["image"] = json!(asset_url(&app, "poster", &movie.id, poster));
@@ -398,9 +413,6 @@ async fn play(
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
     let movie_file = movie_files(&app, &id)?;
-    if query.player == Player::Html5x && movie_file.subtitles.is_empty() && !movie_file.series {
-        return Err(StatusCode::NOT_FOUND);
-    }
     let session = Uuid::new_v4().simple().to_string();
     let mut db = app.db.lock().expect("pilot database lock");
     let entry = catalog::entries(&db, &app.profile, Some(&id))
@@ -486,11 +498,11 @@ async fn play(
             )),
         );
     }
-    let action = if query.player == Player::Html5x && !movie_file.subtitles.is_empty() {
-        properties.insert("button:content:icon".into(), json!("subtitles"));
+    let action = if query.player == Player::Html5x {
+        properties.insert("button:content:icon".into(), json!("tune"));
         properties.insert(
             "button:content:action".into(),
-            json!("panel:request:player:subtitle"),
+            json!("panel:request:player:options"),
         );
         for (language, subtitle) in &movie_file.subtitles {
             properties.insert(

@@ -128,12 +128,12 @@ pub(crate) async fn video(
         app.base,
         query.player.name()
     );
-    if let Some(key) = query.subtitle
-        && files.sidecars.contains_key(&key)
+    if let Some(key) = query.subtitle.as_ref()
+        && files.sidecars.contains_key(key)
     {
         play.push_str(&format!("&subtitle={key}"));
     }
-    let buttons = vec![
+    let mut buttons = vec![
         button(&label, "play-arrow", play, "0,5,4,1"),
         button(
             "Media info",
@@ -153,6 +153,18 @@ pub(crate) async fn video(
             "8,5,4,1",
         ),
     ];
+    if query.shield {
+        let mut launch = format!("execute:{}/msx/play/{id}?player=vlc", app.base);
+        if let Some(key) = &query.subtitle
+            && files.sidecars.contains_key(key)
+        {
+            launch.push_str(&format!("&subtitle={key}"));
+        }
+        buttons.push(button("Play in VLC", "play-arrow", launch, "9,5,3,1"));
+        for (i, button) in buttons.iter_mut().enumerate() {
+            button["layout"] = json!(format!("{},5,3,1", i * 3));
+        }
+    }
     let image = files
         .poster
         .map(|path| asset_url(&app, "poster", &id, &path));
@@ -195,7 +207,7 @@ pub(crate) async fn show(
                 format!(
                     "content:{}/msx/show/{id}?player={}",
                     app.base,
-                    query.player.name()
+                    query.navigation()
                 ),
                 "0,5,6,1",
             ),

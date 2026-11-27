@@ -53,8 +53,8 @@ def report(vlc, pos, duration, code=-1):
     )
 
 
-def season_pages():
-    menu = request(base + "/msx/menu.json?platform=webos")["menu"]
+def season_pages(platform="webos"):
+    menu = request(base + "/msx/menu.json?platform=" + platform)["menu"]
     shows = request(next(m["data"] for m in menu if m["label"] == "TV Shows"))["items"]
     assert [s["title"] for s in shows] == ["Music", "Pilot"]
     detail = request(action(shows[1]))["pages"][0]["items"]
@@ -72,13 +72,23 @@ def check():
             s1, s2 = season_pages()
             first, second = map(play_url, s1[:2])
             last = play_url(s2[0])
-            if "button:content:action" in play(first)["data"]["properties"]:
+            if "html5x:subtitle:da:Dansk" in play(first)["data"]["properties"]:
                 break
         except (URLError, AssertionError, StopIteration):
             pass
         time.sleep(0.1)
     else:
         raise AssertionError("Series or subtitles did not appear")
+    shield_first = season_pages("android")[0][0]
+    buttons = request(action(shield_first))["pages"][0]["items"]
+    assert action(buttons[0]).endswith("player=html5x")
+    assert buttons[3]["label"] == "Play in VLC" and action(buttons[3]).endswith(
+        "player=vlc"
+    )
+    assert (
+        play(action(buttons[0]))["data"]["properties"]["button:content:action"]
+        == "panel:request:player:options"
+    )
     assert [i["title"].split(" · ")[0] for i in s1[:2]] == ["E02", "E10"]
     assert all(
         "episode-" not in i["action"]
