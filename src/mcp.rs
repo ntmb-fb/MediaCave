@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::catalog;
 
-const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub fn run(db_path: &Path, profile: &str) -> Result<()> {
     let db = catalog::open_readonly(db_path, profile)?;
@@ -87,7 +88,7 @@ fn handle(db: &Connection, profile: &str, request: Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+pub(crate) fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 

@@ -2,7 +2,9 @@ mod catalog;
 mod details;
 mod importer;
 mod mcp;
+mod personal;
 mod series;
+mod settings;
 mod tv;
 
 use std::{net::SocketAddr, path::PathBuf};

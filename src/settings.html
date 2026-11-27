@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Library settings · MediaCave</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 "DM Sans",system-ui,sans-serif;color:#eaf0ec;background:#141a18}
+*{box-sizing:border-box}body{margin:0}header,main{max-width:900px;margin:auto;padding:24px}header{border-bottom:1px solid #36453d;font-size:20px;font-weight:700;letter-spacing:-.04em}main{padding-top:34px}
+h1{font-size:clamp(29px,5vw,42px);margin:0 0 20px;letter-spacing:-.045em}h2{font-size:22px;margin:0}p{margin:8px 0 16px;color:#b7c5be}label{font-weight:600}
+button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 12px;color:inherit;background:#18211d;border:1px solid #53645a;border-radius:6px;max-width:100%}button{padding:8px 12px;color:#dce7df;background:#26332c;border:1px solid #54665b;border-radius:6px;cursor:pointer}button:disabled{opacity:.5;cursor:default}button.primary{background:#aae7b9;color:#14271b;border-color:#aae7b9;font-weight:650}a{color:#b6edc4}article{padding:clamp(16px,4vw,32px);background:#1b2420;border:1px solid #3b4a41;border-radius:10px}.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0}.between{justify-content:space-between}small,output{color:#c3cec7}.rows{border-top:1px solid #445047}.row{display:flex;align-items:center;gap:12px;border-bottom:1px solid #35443b;min-height:46px}.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 3px;overflow-wrap:anywhere}.row input{height:19px;width:19px;accent-color:#a6eeb9}.muted{color:#aab6ae}#status{min-height:24px;margin:10px 0}#path{overflow-wrap:anywhere}details{margin-top:24px}footer{margin:24px 0}summary{cursor:pointer}
+</style>
+<header>MediaCave</header>
+<main>
+<h1>Library settings</h1>
+<form id="login"><p>Enter the token set in the container’s <code>MEDIACAVE_SETTINGS_TOKEN</code> environment variable.</p><div class="bar"><label for="token">Settings token</label><input id="token" type="password" autocomplete="current-password" required><button class="primary">Open library</button></div></form>
+<div id="panel" hidden>
+<div class="bar"><label for="sources">Media source</label><select id="sources"></select><small id="mount"></small></div>
+<article>
+<h2>Folders</h2><p>Checking a folder includes its current and future subfolders. Open a folder to choose exceptions.</p>
+<div class="bar"><button id="all">Select all</button><button id="none">Clear selection</button></div>
+<label for="regex">Subfolder regex (optional)</label>
+<div class="bar"><input id="regex" placeholder="e.g. ^Family(/|$)" spellcheck="false" aria-describedby="hint"></div><small id="hint">Matches the relative folder containing each file. A dot represents the source root.</small>
+<div class="bar"><button id="up">Up one folder</button><strong id="path"></strong></div>
+<div class="rows" id="folders"></div>
+<div class="bar between"><small id="changes"></small><div><button id="reload">Reload saved</button> <button class="primary" id="save">Save selection</button></div></div>
+</article>
+</div>
+<p id="status" role="status"></p>
+<footer><details><summary>Set up folders with AI</summary><p>Connect Claude Desktop or AGY to <code>/mcp/settings</code> with your settings token. For a local stdio connection, download the Node.js bridge and configure its URL and token in your client.</p><a href="/settings/mcp-client.mjs" download>Download MCP bridge</a></details></footer>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+let token='',source,path='',draft,generation=0,timer,saving=false;
+const drafts=new Map();
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+async function call(method,args={}){
+ const r=await fetch('/settings/api/'+method,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args)});
+ if(r.status===401)throw Error('Check the settings token and try again.');
+ if(r.status===503)throw Error('Set MEDIACAVE_SETTINGS_TOKEN on the container to enable settings.');
+ const data=await r.json(); if(!r.ok)throw Error(data.error||'Request failed.');return data;
+}
+function message(error){el('status').textContent=error.message;}
+function buttons(){
+ const changed=!same(source.policy,draft);
+ el('changes').textContent=changed?'Unsaved changes':'Saved selection';
+ el('save').disabled=saving||!changed;el('up').disabled=!path;
+}
+async function render(){
+ const turn=++generation;buttons();
+ el('path').textContent=path||'Source root';el('folders').replaceChildren();
+ try{
+ const data=await call('browse_library_folders',{source:source.source,path,policy:draft});
+ if(turn!==generation)return;
+ if(!data.folders.length)el('folders').textContent='No subfolders.';
+ for(const folder of data.folders){
+   const row=document.createElement('div');row.className='row';
+   const box=document.createElement('input');box.type='checkbox';box.checked=folder.selected;box.indeterminate=folder.mixed;box.setAttribute('aria-label','Include '+folder.path);
+   box.onchange=()=>{
+      for(const rule of Object.keys(draft.rules))if(rule.startsWith(folder.path+'/'))delete draft.rules[rule];
+      draft.rules[folder.path]=box.checked;render();
+   };
+   const open=document.createElement('button');open.textContent=folder.name+' ›';open.onclick=()=>{path=folder.path;render();};
+   row.append(box,open);if(!folder.matches){const note=document.createElement('small');note.textContent='Filtered by regex';row.append(note);}el('folders').append(row);
+ }
+ }catch(error){if(turn===generation)message(error);}
+}
+function changeSource(){
+ source=el('sources').selectedOptions[0].item;path='';
+ if(!drafts.has(source.source))drafts.set(source.source,{revision:source.revision,policy:JSON.parse(JSON.stringify(source.policy))});
+ draft=drafts.get(source.source).policy;el('regex').value=draft.regex;el('mount').textContent=source.mount;el('status').textContent='';render();
+}
+async function load(){
+ const previous=source?.source;
+ const {sources}=await call('get_library_settings');
+ if(!sources.length)throw Error('Mount a media source in Container Manager and restart MediaCave.');
+ el('sources').replaceChildren();
+ for(const item of sources){const option=new Option(item.label,item.source);option.item=item;el('sources').add(option);}
+ if(previous&&sources.some(s=>s.source===previous))el('sources').value=previous;
+ changeSource();el('login').hidden=true;el('panel').hidden=false;
+}
+el('login').onsubmit=async e=>{e.preventDefault();token=el('token').value;try{await load();el('token').value='';}catch(error){message(error);}};
+el('sources').onchange=changeSource;
+el('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');render();};
+for(const [id,value] of [['all',true],['none',false]])el(id).onclick=()=>{draft.select_all=value;draft.rules={};render();};
+el('regex').oninput=()=>{draft.regex=el('regex').value;el('status').textContent='';buttons();clearTimeout(timer);timer=setTimeout(render,220);};
+el('reload').onclick=async()=>{drafts.delete(source.source);try{await load();}catch(error){message(error);}};
+el('save').onclick=async()=>{
+ const item=source,edit=drafts.get(source.source),policy=JSON.parse(JSON.stringify(draft));saving=true;buttons();
+ try{const result=await call('set_library_folders',{source:item.source,revision:edit.revision,policy});edit.revision=result.revision;item.policy=result.policy;item.revision=result.revision;el('status').textContent=item.label+' selection saved. The importer will rescan.';}
+ catch(error){message(error);}finally{saving=false;buttons();}
+};
+</script>
+</html>

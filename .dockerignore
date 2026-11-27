@@ -4,3 +4,6 @@
 !src/
 !src/**
 !Dockerfile
+!examples/
+examples/*
+!examples/mediacave-settings-mcp.mjs

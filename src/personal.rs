@@ -1,0 +1,303 @@
+use axum::{
+    Json,
+    extract::{Path, Query, Request, State},
+    http::StatusCode,
+    response::Response,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    process::Command,
+};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+use crate::{
+    catalog, importer,
+    tv::{self, ApiResult, App, Pilot, internal, page},
+};
+
+static CONVERSIONS: Semaphore = Semaphore::const_new(2);
+
+pub(crate) fn roots() -> BTreeMap<String, PathBuf> {
+    [
+        ("photo", "MEDIACAVE_PHOTO_DIR", "/photo"),
+        ("home", "MEDIACAVE_HOMEVIDEOS_DIR", "/video/HomeVideos"),
+        ("misc", "MEDIACAVE_MISC_VIDEO_DIR", "/video/Misc"),
+    ]
+    .into_iter()
+    .filter_map(|(id, key, default)| {
+        let path = std::env::var_os(key).map(PathBuf::from).or_else(|| {
+            FsPath::new(default)
+                .is_dir()
+                .then(|| PathBuf::from(default))
+        })?;
+        Some((id.into(), path))
+    })
+    .collect()
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct Browse {
+    #[serde(default)]
+    shield: bool,
+    #[serde(default)]
+    offset: u32,
+}
+
+fn root_title(id: &str) -> &str {
+    match id {
+        "photo" => "Photo folders",
+        "home" => "HomeVideos",
+        "misc" => "Misc",
+        _ => id,
+    }
+}
+
+pub(crate) fn folder_tile(app: &Pilot, id: &str, title: &str, shield: bool) -> Value {
+    json!({"title":title,"icon":"folder","action":format!("content:{}/msx/folders/{id}?shield={shield}",app.base)})
+}
+
+pub(crate) async fn homes(State(app): App, Query(q): Query<Browse>) -> Json<Value> {
+    let items = ["home", "misc"]
+        .iter()
+        .filter(|id| app.personal.contains_key(**id))
+        .map(|id| folder_tile(&app, id, root_title(id), q.shield))
+        .collect();
+    Json(page("Home videos", items))
+}
+
+fn folder_title(app: &Pilot, id: &str) -> ApiResult<String> {
+    if app.personal.contains_key(id) {
+        return Ok(root_title(id).into());
+    }
+    let (source, title): (String, String) = app
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT source,title FROM personal WHERE id=? AND kind='folder'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    app.personal
+        .contains_key(&source)
+        .then_some(title)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+pub(crate) async fn folder(
+    State(app): App,
+    Path(id): Path<String>,
+    Query(q): Query<Browse>,
+) -> ApiResult<Json<Value>> {
+    let title = folder_title(&app, &id)?;
+    let db = app.db.lock().unwrap();
+    let mut stmt = db
+        .prepare(
+            "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0)
+        FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
+        ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE,i.id LIMIT 61 OFFSET ?3",
+        )
+        .map_err(internal)?;
+    let rows = stmt
+        .query_map(params![app.profile, id, q.offset], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .map_err(internal)?;
+    let mut items = Vec::new();
+    if q.offset == 0
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM personal WHERE parent=? AND kind='image')",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(internal)?
+    {
+        items.push(json!({"title":"Play slideshow","icon":"play-arrow","action":format!("slideshow:{}/msx/folder-slides/{id}",app.base)}));
+    }
+    for (n, row) in rows.enumerate() {
+        let (key, name, kind, pos, watched) = row.map_err(internal)?;
+        if n == 60 {
+            items.push(json!({"title":"Next page","icon":"arrow-forward","action":format!("content:{}/msx/folders/{id}?offset={}&shield={}",app.base,u64::from(q.offset)+60,q.shield)}));
+            break;
+        }
+        let thumb = format!("{}/media/album-preview/{key}/thumb.jpg", app.base);
+        items.push(match kind.as_str() {
+            "folder"=>folder_tile(&app,&key,&name,q.shield),
+            "clip"=>{
+                let mut tile=json!({"title":name,"image":thumb,"titleFooter":tv::playback_footer(pos,watched,None),
+                    "action":format!("execute:{}/msx/play/{key}?player=html5x",app.base)});
+                if q.shield {tile["options"]=json!({"headline":"Playback","items":[{"title":"Play in VLC","action":format!("execute:{}/msx/play/{key}?player=vlc",app.base)}]});}
+                tile
+            }
+            _=>json!({"title":name,"image":thumb,"action":format!("image:{}/media/album-preview/{key}/view.jpg",app.base)})
+        });
+    }
+    Ok(Json(page(&title, items)))
+}
+
+pub(crate) async fn slides(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let title = folder_title(&app, &id)?;
+    let db = app.db.lock().unwrap();
+    let mut stmt=db.prepare("SELECT id,title FROM personal WHERE parent=? AND kind='image' ORDER BY title COLLATE NOCASE,id").map_err(internal)?;
+    let items=stmt.query_map([id],|r| {
+        let key:String=r.get(0)?;
+        Ok(json!({"imageLabel":r.get::<_,String>(1)?,"image":format!("{}/media/album-preview/{key}/view.jpg",app.base)}))
+    }).map_err(internal)?.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?;
+    Ok(Json(
+        json!({"type":"pages","headline":title,"template":{"type":"default","layout":"0,0,3,2","action":"image:context"},"items":items}),
+    ))
+}
+
+fn original(app: &Pilot, id: &str) -> ApiResult<(PathBuf, String, String)> {
+    let (source, relative, kind, stamp): (String, String, String, String) = app
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT source,path,kind,stamp FROM personal WHERE id=? AND kind!='folder'",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let root = app
+        .personal
+        .get(&source)
+        .ok_or(StatusCode::NOT_FOUND)?
+        .canonicalize()
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let path = importer::resolve(&root, FsPath::new(&relative))?;
+    if path != root.join(relative) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok((path, kind, stamp))
+}
+
+pub(crate) fn clip(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFiles> {
+    let (path, kind, _) = original(app, id)?;
+    if kind != "clip" {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(catalog::MovieFiles {
+        video: path,
+        ..Default::default()
+    })
+}
+
+pub(crate) async fn cached_jpeg(
+    cache: PathBuf,
+    render: impl FnOnce(&FsPath) -> anyhow::Result<()> + Send + 'static,
+    req: Request,
+) -> ApiResult<Response> {
+    if !cache.is_file() {
+        let permit = CONVERSIONS.acquire().await.map_err(internal)?;
+        let target = cache.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let _permit = permit;
+            if target.is_file() {
+                return Ok(());
+            }
+            let dir = target.parent().expect("cache directory");
+            std::fs::create_dir_all(dir)?;
+            let temp = dir.join(format!("{}.jpg", Uuid::new_v4()));
+            let result = render(&temp).and_then(|()| Ok(std::fs::rename(&temp, &target)?));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            result
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    }
+    tv::serve_asset("image.jpg", &cache, req).await
+}
+
+pub(crate) async fn preview(
+    State(app): App,
+    Path((id, size)): Path<(String, String)>,
+    req: Request,
+) -> ApiResult<Response> {
+    let (path, kind, stamp) = original(&app, &id)?;
+    let (w, h) = match size.as_str() {
+        "thumb.jpg" => (360, 240),
+        "view.jpg" if kind == "image" => (3840, 2160),
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    let cache = app.preview_cache.join(format!("{id}-{stamp}-{w}.jpg"));
+    cached_jpeg(
+        cache,
+        move |temp| {
+            let status = if kind == "clip" {
+                Command::new("ffmpeg")
+                    .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+                    .arg(&path)
+                    .args([
+                        "-an",
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
+                        "-threads",
+                        "1",
+                    ])
+                    .arg(temp)
+                    .status()?
+            } else {
+                let ext = catalog::extension(&path);
+                let decoder = match ext.as_str() {
+                    "jpg" | "jpeg" => "jpeg",
+                    "heic" | "heif" => "heic",
+                    "png" => "png",
+                    "tif" | "tiff" => "tiff",
+                    _ => anyhow::bail!("Unsupported photo format"),
+                };
+                Command::new("magick")
+                    .args([
+                        "-limit",
+                        "thread",
+                        "1",
+                        &format!("{decoder}:{}[0]", path.display()),
+                        "-auto-orient",
+                        "-thumbnail",
+                        &format!("{w}x{h}>"),
+                        "-background",
+                        "black",
+                        "-alpha",
+                        "remove",
+                        "-colorspace",
+                        "sRGB",
+                        "-strip",
+                        "-quality",
+                        "86",
+                    ])
+                    .arg(temp)
+                    .status()?
+            };
+            anyhow::ensure!(
+                status.success() && temp.metadata()?.len() > 0,
+                "Could not render preview for {}",
+                path.display()
+            );
+            Ok(())
+        },
+        req,
+    )
+    .await
+}

@@ -57,10 +57,12 @@ pub struct Movie {
     pub cast: Vec<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct MovieFiles {
     #[serde(default)]
     pub series: bool,
+    pub jellyfin_id: Option<String>,
+    pub jellyfin_tag: Option<String>,
     #[serde(default)]
     pub sidecars: BTreeMap<String, Subtitle>,
     pub video: PathBuf,
@@ -168,6 +170,8 @@ impl Library {
                 id.clone(),
                 MovieFiles {
                     series: false,
+                    jellyfin_id: None,
+                    jellyfin_tag: None,
                     sidecars: BTreeMap::new(),
                     video,
                     poster,
@@ -290,6 +294,10 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
          CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS shows (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, poster TEXT);
          CREATE TABLE IF NOT EXISTS film_assets (id TEXT PRIMARY KEY, assets TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS folder_settings (source TEXT PRIMARY KEY, revision INTEGER NOT NULL, policy TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS personal (id TEXT PRIMARY KEY,source TEXT NOT NULL,parent TEXT NOT NULL,path TEXT NOT NULL,
+             title TEXT NOT NULL,kind TEXT NOT NULL,stamp TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS personal_parent ON personal(parent);
          CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS playback (
              profile TEXT NOT NULL,

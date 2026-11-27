@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Build the Linux AMD64 image
         run: |
@@ -66,6 +68,25 @@ jobs:
 
           python3 tests/import_playback.py http://127.0.0.1:8090 "$fixtures/film/T/Test Film (2020).mkv"
 
+          docker stats --no-stream --format 'Smoke container RAM {{.MemUsage}}' mediacave-smoke
+          docker run --rm --entrypoint sh mediacave-release -c '! command -v python3'
+          docker build -t mediacave-tests - <<'EOF'
+          FROM mediacave-release
+          USER root
+          RUN apk add --no-cache python3 nodejs
+          USER 10001:10001
+          EOF
+          git show 77a8cbc7ee9c084314302a555852b208f409d2d1:src/import_films.py > "$fixtures/legacy-import.py"
+          for suite in library_import importer_parity; do
+            docker run --rm --entrypoint python3 \
+              -e MEDIACAVE_TEST_REFERENCE=/tmp/legacy-import.py \
+              --mount "type=bind,src=$fixtures/legacy-import.py,dst=/tmp/legacy-import.py,readonly" \
+              --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" \
+              --mount "type=bind,src=$fixtures/media,dst=/media,readonly" \
+              --mount "type=bind,src=$PWD/examples/pilot.json,dst=/config/pilot.json,readonly" \
+              mediacave-tests "/tests/$suite.py" /usr/local/bin/bui-media-cave /media /config/pilot.json
+          done
+
           archive="mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz"
           mkdir -p dist/package/examples
           docker cp mediacave-smoke:/usr/local/bin/bui-media-cave dist/package/bui-media-cave
@@ -73,7 +94,7 @@ jobs:
           headers="$(readelf -l dist/package/bui-media-cave)"
           [[ "$headers" != *INTERP* ]]
           cp README.md dist/package/
-          cp examples/pilot.json examples/make-pilot-media.sh dist/package/examples/
+          cp examples/pilot.json examples/make-pilot-media.sh examples/mediacave-settings-mcp.mjs dist/package/examples/
           tar -czf "dist/$archive" -C dist/package bui-media-cave README.md examples
           addon_version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("addons/service.mediacave/addon.xml").getroot().attrib["version"])')
           addon="service.mediacave-$addon_version.zip"

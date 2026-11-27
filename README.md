@@ -1,6 +1,6 @@
 # BuiMediaCave
 
-BuiMediaCave is a Rust NAS prototype for Media Station X and read-only MCP.
+BuiMediaCave is a Rust NAS prototype for Media Station X with a read-only movie MCP server and optional library settings MCP tools.
 It plays movies and TV episodes, shares one household profile, and shows photo albums.
 
 ## Run the sample catalog
@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.3.2" serve \
+  "$DOCKERHUB_NAME/mediacave:0.4.0" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -45,15 +45,22 @@ If the Docker Hub repository is private, run `docker login` before starting the 
 
 ## Automatically import the film share
 
-To start with the T folder, add these options before the image name in the Docker command above.
+In Synology Container Manager, map the film share to `/film` with read-only access.
+If you previously mapped only `/volume1/film/T` to `/film/T`, replace that mount with `/volume1/film` at `/film`.
+This keeps each existing movie at the same path relative to the library root.
+Keep your pilot mounts, server command, and existing named volume at `/state` to retain resume and watched history.
 
-```sh
---mount type=bind,src=/volume1/film/T,dst=/film/T,readonly \
---env MEDIACAVE_FILM_DIR=/film
-```
+| Media source | Example NAS folder | Container mount (read-only) |
+| --- | --- | --- |
+| Movies | `/volume1/film` | `/film` |
+| TV shows | `/volume1/serie` | `/serie` |
+| Photo albums | `/volume1/photo` | `/photo` |
+| Home videos | `/volume1/video/HomeVideos` | `/video/HomeVideos` |
+| Miscellaneous videos | `/volume1/video/Misc` | `/video/Misc` |
 
-Use the actual volume path for your Synology film share. Keep the existing pilot mounts and state volume.
-To expand later, mount the whole share at `/film`. Keep each existing movie at the same path under `/film`.
+Set `MEDIACAVE_SERIES_DIR=/serie` for TV shows.
+MediaCave detects the other mounts at these paths.
+For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, `MEDIACAVE_HOMEVIDEOS_DIR`, or `MEDIACAVE_MISC_VIDEO_DIR`.
 
 MediaCave scans the mounted folders at startup and about every five minutes.
 New movies appear in **Movies** and **Movies in VLC**.
@@ -70,9 +77,60 @@ As the worker prepares captions, they appear in the subtitle options during play
 Image subtitles, untagged subtitles, and languages absent from local sources need a matching text sidecar.
 Add a sidecar to the share for the next scan. The worker stores prepared subtitles beside the database in the state volume.
 
-The Docker image includes Python, FFprobe, and FFmpeg. For a native install, make these commands available on the NAS.
+The Rust server runs the importers in background threads and prepares subtitles for one file at a time across both libraries. The Docker image includes FFprobe, FFmpeg and ImageMagick. For a native install, provide these tools and the ImageMagick decoders for your photo formats.
 Set `MEDIACAVE_FILM_DIR` to the film directory before starting the server to enable the importer.
 The importer reads original movie files. Both TVs continue to stream those files through MediaCave.
+
+## Fill missing movie information with Jellyfin
+
+Set `MEDIACAVE_JELLYFIN_URL` to the Jellyfin server address reachable from the container.
+For example, use `http://192.168.8.26:8096` if Jellyfin uses port 8096 on that NAS.
+Create an API key in the Jellyfin dashboard and set `MEDIACAVE_JELLYFIN_API_KEY` in the container environment.
+MediaCave matches movie paths across the two libraries. It reads local NFO fields and posters first.
+It fills missing fields from Jellyfin and caches requested Jellyfin posters in the state volume.
+The TVs stream the original files from MediaCave.
+
+## Browse photos and home videos
+
+Open **Photos → Photo folders** to browse the albums. Photos can include JPEG, PNG, HEIC, HEIF, TIFF, MOV and MP4.
+Select a clip for direct playback, or select **Play slideshow** for still images.
+MediaCave generates previews on demand and stores them in the state volume.
+The default settings skip `AstroInbox` and `PhotoInbox`. They include files directly in `Astro` and everything under `Astro/Stacked`.
+Open **Home videos** for the HomeVideos and Misc folders. Each clip has a household resume position. Playback depends on the TV or VLC’s support for the original format.
+
+## Choose folders in MediaCave
+
+1. Set `MEDIACAVE_SETTINGS_TOKEN` to a private random token in the container environment.
+2. Open `/settings` at the server's configured base URL on your trusted LAN, then enter the token.
+3. Choose a media source. **Select all** includes all current and future subfolders and clears folder exceptions for that source.
+   **Clear selection** lets you start with an empty selection. Open folders to include or exclude individual branches.
+4. To restrict the selection further, enter a regular expression (Rust regex syntax). For example, `^(Trip|Family)(/|$)` includes files under Trip and Family.
+   The expression matches the full relative path of the containing folder. Use `^\.$` to match only the source root.
+5. Select **Save selection**. The importer applies the change automatically. Folder choices persist in the state volume.
+   To make a new NAS share available, mount it in Container Manager first.
+
+### Configure folders with Claude Desktop or AGY
+
+Download the MCP bridge from the settings page or use `examples/mediacave-settings-mcp.mjs` in the release archive.
+Add this entry inside the client's `mcpServers` object. Use the absolute paths to Node.js 20 or newer and the downloaded bridge on your computer.
+Set the URL to your MediaCave base URL followed by `/mcp/settings`.
+
+```json
+{
+  "mediacave-settings": {
+    "command": "/absolute/path/to/node",
+    "args": ["/absolute/path/to/mediacave-settings-mcp.mjs"],
+    "env": {
+      "MEDIACAVE_SETTINGS_URL": "http://192.168.8.26:8090/mcp/settings",
+      "MEDIACAVE_SETTINGS_TOKEN": "your-private-settings-token"
+    }
+  }
+}
+```
+
+Reload the client. Try “Show my current photo folder rules” or “Include Trip and its subfolders, preserve my other rules, and save.”
+The settings connection can list sources, preview subfolder choices, and save a source's import rules.
+The separate movie discovery connection below uses a read-only database connection.
 
 ## View title and media information
 
@@ -236,5 +294,3 @@ The SSH account must be able to run `docker exec` on the NAS.
 Try “Find Baseline and tell me how far I watched” or “Suggest an unwatched movie under 90 minutes.”
 MCP uses the profile supplied to the command. Its SQLite connection opens read-only.
 The available tools are `search_movies`, `recommend_movies`, and `movie_details`.
-
-This pilot uses the sample catalog. Jellyfin import, media rewrites, and MCP playback and edits belong to later milestones.
