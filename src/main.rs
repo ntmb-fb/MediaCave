@@ -1,0 +1,54 @@
+mod catalog;
+mod mcp;
+mod tv;
+
+use std::{net::SocketAddr, path::PathBuf};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(version, about = "BuiMediaCave NAS prototype")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        listen: SocketAddr,
+        #[arg(long, default_value = "http://127.0.0.1:8090")]
+        base_url: String,
+        #[arg(long)]
+        media_dir: PathBuf,
+        #[arg(long)]
+        catalog: PathBuf,
+        #[arg(long, default_value = "pilot.sqlite")]
+        db: PathBuf,
+        #[arg(long, default_value = "household")]
+        profile: String,
+    },
+    Mcp {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value = "household")]
+        profile: String,
+    },
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Serve {
+            listen,
+            base_url,
+            media_dir,
+            catalog,
+            db,
+            profile,
+        } => tv::serve(listen, &base_url, &media_dir, &catalog, &db, profile).await,
+        Command::Mcp { db, profile } => mcp::run(&db, &profile),
+    }
+}

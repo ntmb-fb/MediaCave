@@ -1,0 +1,29 @@
+{
+  "movies": [
+    {
+      "id": "baseline",
+      "title": "Baseline",
+      "file": "baseline.mp4",
+      "poster": "Album/Patterns.jpg",
+      "overview": "A moving color pattern with AAC audio for a basic playback and seeking check.",
+      "genres": ["Demo"],
+      "runtime_minutes": 1
+    },
+    {
+      "id": "two-tracks",
+      "title": "Two Tracks",
+      "file": "two-tracks.mkv",
+      "poster": "Album/Color bars.jpg",
+      "overview": "A test of Dolby Digital and DTS audio selection with embedded English subtitles.",
+      "genres": ["Demo"],
+      "runtime_minutes": 1
+    }
+  ],
+  "albums": [
+    {
+      "id": "patterns",
+      "title": "Test patterns",
+      "directory": "Album"
+    }
+  ]
+}

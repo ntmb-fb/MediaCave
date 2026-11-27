@@ -1,0 +1,74 @@
+name: Release Intel NAS build
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the Linux AMD64 image
+        run: |
+          docker buildx build --platform linux/amd64 --load --tag mediacave-release .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' mediacave-release)" = linux/amd64
+          test "$(docker run --rm mediacave-release --version)" = "bui-media-cave ${GITHUB_REF_NAME#v}"
+
+      - name: Verify playback and build the release archive
+        run: |
+          fixtures="$(mktemp -d)"
+          trap 'docker rm -fv mediacave-smoke >/dev/null 2>&1 || true; rm -rf "$fixtures"' EXIT
+          sh examples/make-pilot-media.sh "$fixtures/media"
+          docker run -d --name mediacave-smoke \
+            -p 127.0.0.1:8090:8090 \
+            --mount "type=bind,src=$fixtures/media,dst=/media,readonly" \
+            --mount "type=bind,src=$PWD/examples/pilot.json,dst=/config/pilot.json,readonly" \
+            -v /state mediacave-release
+
+          curl --fail --silent --show-error --retry 5 --retry-connrefused \
+            http://127.0.0.1:8090/msx/start.json | jq -e '.name == "BuiMediaCave"'
+          curl --fail --silent --show-error --range 0-31 \
+            http://127.0.0.1:8090/media/movie/two-tracks.mkv \
+            | cmp - <(head -c 32 "$fixtures/media/two-tracks.mkv")
+
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+            | docker exec -i mediacave-smoke bui-media-cave mcp --db /state/pilot.sqlite \
+            | jq -e '[.result.tools[].name] | sort == ["movie_details","recommend_movies","search_movies"]'
+
+          archive="mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz"
+          mkdir -p dist/package/examples
+          docker cp mediacave-smoke:/usr/local/bin/bui-media-cave dist/package/bui-media-cave
+          headers="$(readelf -l dist/package/bui-media-cave)"
+          [[ "$headers" != *INTERP* ]]
+          cp README.md dist/package/
+          cp examples/pilot.json examples/make-pilot-media.sh dist/package/examples/
+          tar -czf "dist/$archive" -C dist/package bui-media-cave README.md examples
+          (cd dist && sha256sum "$archive" > SHA256SUMS)
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              "dist/mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz" dist/SHA256SUMS \
+              --verify-tag --title "MediaCave $GITHUB_REF_NAME" --generate-notes
+          fi
+
+      - name: Publish the Docker Hub image
+        env:
+          DOCKERHUB_NAME: ${{ secrets.DOCKERHUB_NAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_NAME" --password-stdin
+          image="$DOCKERHUB_NAME/mediacave:${GITHUB_REF_NAME#v}"
+          docker tag mediacave-release "$image"
+          docker push "$image"
+          docker buildx imagetools inspect "$image"

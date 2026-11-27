@@ -1,0 +1,338 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    movies: Vec<MovieInput>,
+    #[serde(default)]
+    albums: Vec<AlbumInput>,
+}
+
+#[derive(Deserialize)]
+struct MovieInput {
+    file: PathBuf,
+    poster: Option<PathBuf>,
+    #[serde(flatten)]
+    movie: Movie,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlbumInput {
+    id: String,
+    title: String,
+    directory: PathBuf,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Movie {
+    pub id: String,
+    pub title: String,
+    pub year: Option<u16>,
+    pub runtime_minutes: Option<u32>,
+    pub overview: Option<String>,
+    pub director: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub cast: Vec<String>,
+}
+
+pub struct MovieFiles {
+    pub video: PathBuf,
+    pub poster: Option<PathBuf>,
+}
+
+pub struct Photo {
+    pub title: String,
+    pub image: PathBuf,
+    pub thumbnail: PathBuf,
+}
+
+pub struct Album {
+    pub title: String,
+    pub photos: Vec<Photo>,
+}
+
+pub struct Library {
+    pub movies: BTreeMap<String, MovieFiles>,
+    pub albums: BTreeMap<String, Album>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Playback {
+    pub position_seconds: f64,
+    pub watched: bool,
+}
+
+#[derive(Serialize)]
+pub struct CatalogEntry {
+    #[serde(flatten)]
+    pub movie: Movie,
+    pub playback: Playback,
+}
+
+impl Library {
+    pub fn load(root: &Path, manifest_path: &Path, db_path: &Path) -> Result<(Self, Vec<Movie>)> {
+        let root = root.canonicalize().context("Open the media directory")?;
+        let manifest: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)
+            .with_context(|| format!("Read catalog {}", manifest_path.display()))?;
+        let mut movies = BTreeMap::new();
+        let mut metadata = Vec::new();
+
+        for item in manifest.movies {
+            let id = &item.movie.id;
+            ensure!(
+                valid_id(id) && !movies.contains_key(id),
+                "Invalid or duplicate movie ID: {id}"
+            );
+            ensure!(
+                !item.movie.title.trim().is_empty(),
+                "Movie {id} needs a title"
+            );
+            let video = media_path(&root, &item.file)?;
+            ensure!(
+                video.is_file()
+                    && matches!(extension(&video).as_str(), "mkv" | "mp4" | "m4v" | "webm"),
+                "Unsupported movie file: {}",
+                video.display()
+            );
+            let poster = item
+                .poster
+                .map(|path| media_path(&root, &path))
+                .transpose()?;
+            if let Some(path) = &poster {
+                ensure!(
+                    path.is_file() && is_photo(path),
+                    "Unsupported poster: {}",
+                    path.display()
+                );
+            }
+            movies.insert(id.clone(), MovieFiles { video, poster });
+            metadata.push(item.movie);
+        }
+        ensure!(
+            !movies.is_empty(),
+            "Add at least one movie to the pilot catalog"
+        );
+
+        let mut albums = BTreeMap::new();
+        let thumbs_root = db_path.with_extension("thumbs");
+        for item in manifest.albums {
+            ensure!(
+                valid_id(&item.id) && !albums.contains_key(&item.id),
+                "Invalid or duplicate album ID: {}",
+                item.id
+            );
+            let directory = media_path(&root, &item.directory)?;
+            let mut paths = fs::read_dir(&directory)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            paths.sort();
+            let thumbs = thumbs_root.join(&item.id);
+            fs::create_dir_all(&thumbs)?;
+            let mut photos = Vec::new();
+            for path in paths
+                .into_iter()
+                .filter(|path| path.is_file() && is_photo(path))
+            {
+                let image = path.canonicalize()?;
+                ensure!(
+                    image.starts_with(&root),
+                    "Photo is outside the media directory: {}",
+                    path.display()
+                );
+                let thumbnail = thumbs.join(format!("{}.jpg", photos.len()));
+                image::open(&image)
+                    .with_context(|| format!("Decode photo {}", image.display()))?
+                    .thumbnail(480, 270)
+                    .into_rgb8()
+                    .save(&thumbnail)?;
+                photos.push(Photo {
+                    title: path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    image,
+                    thumbnail,
+                });
+            }
+            ensure!(
+                !photos.is_empty(),
+                "No JPEG or PNG photos in {}",
+                directory.display()
+            );
+            albums.insert(
+                item.id,
+                Album {
+                    title: item.title,
+                    photos,
+                },
+            );
+        }
+
+        Ok((Self { movies, albums }, metadata))
+    }
+}
+
+pub fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+
+fn is_photo(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "jpg" | "jpeg" | "png")
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn media_path(root: &Path, path: &Path) -> Result<PathBuf> {
+    ensure!(
+        !path.is_absolute(),
+        "Media path must be relative: {}",
+        path.display()
+    );
+    let resolved = root
+        .join(path)
+        .canonicalize()
+        .with_context(|| format!("Open media path {}", path.display()))?;
+    ensure!(
+        resolved.starts_with(root),
+        "Media path is outside the media directory: {}",
+        path.display()
+    );
+    Ok(resolved)
+}
+
+pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connection> {
+    ensure!(
+        valid_id(profile),
+        "Use letters, digits, hyphens, or underscores in the profile name"
+    );
+    let mut db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS playback (
+             profile TEXT NOT NULL,
+             movie TEXT NOT NULL,
+             position REAL NOT NULL DEFAULT 0,
+             duration REAL,
+             watched INTEGER NOT NULL DEFAULT 0,
+             session TEXT NOT NULL,
+             PRIMARY KEY (profile, movie)
+         );",
+    )?;
+    let transaction = db.transaction()?;
+    transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
+    transaction.execute("DELETE FROM movies", [])?;
+    for movie in movies {
+        transaction.execute(
+            "INSERT INTO movies VALUES (?1, ?2)",
+            params![movie.id, serde_json::to_string(movie)?],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(db)
+}
+
+pub fn open_readonly(path: &Path, profile: &str) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("Open pilot database {} for reading", path.display()))?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    let known: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE name = ?1)",
+        [profile],
+        |row| row.get(0),
+    )?;
+    ensure!(known, "Unknown pilot profile: {profile}");
+    Ok(db)
+}
+
+pub fn entries(
+    db: &Connection,
+    profile: &str,
+    movie_id: Option<&str>,
+) -> Result<Vec<CatalogEntry>> {
+    let mut statement = db.prepare(
+        "SELECT m.metadata, COALESCE(p.position, 0), COALESCE(p.watched, 0)
+         FROM movies m LEFT JOIN playback p ON m.id = p.movie AND p.profile = ?1
+         WHERE (?2 IS NULL OR m.id = ?2)",
+    )?;
+    let rows = statement.query_map(params![profile, movie_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            Playback {
+                position_seconds: row.get(1)?,
+                watched: row.get(2)?,
+            },
+        ))
+    })?;
+    let mut result = Vec::new();
+    for row in rows {
+        let (metadata, playback) = row?;
+        result.push(CatalogEntry {
+            movie: serde_json::from_str(&metadata)?,
+            playback,
+        });
+    }
+    result.sort_by_cached_key(|entry| (entry.movie.title.to_lowercase(), entry.movie.id.clone()));
+    Ok(result)
+}
+
+pub fn begin_playback(db: &mut Connection, profile: &str, id: &str, session: &str) -> Result<f64> {
+    let transaction = db.transaction()?;
+    transaction.execute(
+        "INSERT INTO playback (profile, movie, session) VALUES (?1, ?2, ?3)
+         ON CONFLICT (profile, movie) DO UPDATE SET session = excluded.session",
+        params![profile, id, session],
+    )?;
+    let position = transaction.query_row(
+        "SELECT position FROM playback WHERE profile = ?1 AND movie = ?2",
+        params![profile, id],
+        |row| row.get(0),
+    )?;
+    transaction.commit()?;
+    Ok(position)
+}
+
+pub fn save_playback(
+    db: &Connection,
+    profile: &str,
+    id: &str,
+    session: &str,
+    position: f64,
+    duration: Option<f64>,
+    ended: bool,
+) -> Result<bool> {
+    let updated = db.execute(
+        "UPDATE playback
+         SET position = CASE WHEN ?6 THEN 0 WHEN ?4 > 0 THEN ?4 ELSE position END,
+             duration = COALESCE(?5, duration),
+             watched = watched OR ?6,
+             session = CASE WHEN ?6 THEN '' ELSE session END
+         WHERE profile = ?1 AND movie = ?2 AND session = ?3",
+        params![profile, id, session, position, duration, ended],
+    )?;
+    Ok(updated > 0)
+}
