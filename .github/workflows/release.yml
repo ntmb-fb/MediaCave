@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   release:
     runs-on: ubuntu-24.04
@@ -23,8 +27,19 @@ jobs:
 
       - name: Verify playback and build the release archive
         run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           fixtures="$(mktemp -d)"
-          trap 'docker rm -fv mediacave-smoke >/dev/null 2>&1 || true; rm -rf "$fixtures"' EXIT
+          cleanup() {
+            if [[ "$?" != 0 ]]; then
+              docker logs mediacave-smoke || true
+            fi
+            docker rm -fv mediacave-smoke >/dev/null 2>&1 || true
+            rm -rf "$fixtures"
+          }
+          trap cleanup EXIT
           sh examples/make-pilot-media.sh "$fixtures/media"
           docker run -d --name mediacave-smoke \
             -p 127.0.0.1:8090:8090 \

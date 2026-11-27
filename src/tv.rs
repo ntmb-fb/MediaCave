@@ -132,7 +132,7 @@ async fn guard_host(State(app): App, request: Request, next: Next) -> Response {
 async fn start(State(app): App) -> Json<Value> {
     Json(json!({
         "name": "BuiMediaCave",
-        "version": "0.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "parameter": format!("menu:{}/msx/menu.json", app.base),
     }))
 }
