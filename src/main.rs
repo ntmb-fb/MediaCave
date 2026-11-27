@@ -1,6 +1,8 @@
 mod catalog;
+mod details;
 mod importer;
 mod mcp;
+mod series;
 mod tv;
 
 use std::{net::SocketAddr, path::PathBuf};

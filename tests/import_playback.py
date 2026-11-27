@@ -41,7 +41,20 @@ for _ in range(100):
     time.sleep(0.1)
 else:
     raise RuntimeError("The imported movie did not appear in the LG subtitle menu")
-movie_id = matches[0]["action"].split("/play/")[1].split("?")[0]
+assert matches[0]["action"].startswith("content:")
+detail_url = urlsplit(matches[0]["action"].removeprefix("content:"))
+movie_id = detail_url.path.rsplit("/", 1)[1]
+buttons = json.loads(request(detail_url.path + "?" + detail_url.query)[1])["pages"][0][
+    "items"
+]
+assert buttons[0]["action"].endswith(f"/msx/play/{movie_id}?player=html5x")
+assert buttons[1]["label"] == "Media info"
+tracks = json.loads(
+    request(urlsplit(buttons[1]["action"].removeprefix("content:")).path)[1]
+)["items"]
+assert any("Dolby Digital" in row["title"] for row in tracks)
+assert any("DTS" in row["title"] for row in tracks)
+assert any("English" in row["title"] and "Subtitle" in row["title"] for row in tracks)
 assert len(matches) == 1 and movie_id.startswith("film-")
 lg = play("html5x")["data"]["properties"]
 labels = {k.split(":")[2] for k in lg if k.startswith("html5x:subtitle:")}

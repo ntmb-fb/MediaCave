@@ -92,24 +92,48 @@ def track_key(lang, description, forced=False, sdh=False):
     return code, label
 
 
-def sidecars(video, files, single):
+def untagged_language(path):
+    try:
+        words = set(re.findall(r"[^\W\d_]+", read_sidecar(path).casefold()))
+    except (OSError, ValueError):
+        return None
+    markers = {
+        "da": "ikke jeg hvad hvorfor hvordan måske noget også eller skal hvor mig dig",
+        "en": "the what why with you your should because this that would have",
+        "vi": "không tôi người được những chưa chuyện phải chúng một anh của",
+    }
+    matches = [
+        code
+        for code, tokens in markers.items()
+        if len(words.intersection(tokens.split())) >= 5
+    ]
+    return LANG[matches[0]] if len(matches) == 1 else None
+
+
+def sidecars(video, files, single, series=False):
     found = {}
     stem = video.stem.casefold()
     for p in sorted(files):
         if p.suffix.lower() not in {".srt", ".vtt"}:
             continue
         name = p.stem.casefold()
+        if name == stem and series:
+            lang = untagged_language(p)
+            if lang:
+                found.setdefault(track_key(lang, ""), p)
+            continue
         if name.startswith(stem + "."):
             name = name[len(stem) + 1 :]
         elif not single or name.split(".")[0] not in LANG:
             continue
+        name = re.sub(r"^(en|da|vi)sdh\b", r"\1.sdh", name)
         lang = language(name.split(".")[0])
         if lang:
             found.setdefault(track_key(lang, name), p)
     return found
 
 
-def scan(root, manual):
+def scan(root, manual, series=False):
     discovered = {}
     complete = True
 
@@ -158,6 +182,7 @@ def scan(root, manual):
                         files[k]
                         for k in (
                             stem + "-poster.jpg",
+                            stem + "-thumb.jpg",
                             stem + ".jpg",
                             stem + "-poster.png",
                         )
@@ -175,7 +200,7 @@ def scan(root, manual):
                         ),
                         None,
                     )
-                subs = sidecars(video, subtitles, len(videos) == 1)
+                subs = sidecars(video, subtitles, len(videos) == 1, series)
 
                 def stamp(path):
                     info = path.stat()
@@ -208,9 +233,12 @@ def read_sidecar(path):
     if path.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("subtitle exceeds 2 MiB")
     raw = path.read_bytes()
-    return raw.decode(
-        "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-    )
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252")
 
 
 def prepare(video, external, cache, movie_id):
@@ -314,16 +342,94 @@ def publish(db, movie_id, details, assets):
     )
 
 
-def cycle(root, db, cache, manual, interval, parent_pid):
-    films, complete = scan(root, manual)
-    known = dict(db.execute("SELECT path,id FROM film_sources"))
+def episode_info(video, root, nfo):
+    relative = video.relative_to(root)
+    if len(relative.parts) < 2:
+        return None
+    show = relative.parts[0]
+    stem = video.stem
+    match = re.search(r"(?i)(?:^|[^a-z0-9])s(\d{1,3})e(\d{1,4})(?!\d)", stem)
+    part = re.search(r"(?i)\b(\d+)of\d+\b", stem)
+    season_folder = re.fullmatch(r"(?i)season[ ._-]*(\d+)", video.parent.name)
+    season = int(match[1]) if match else int(season_folder[1]) if season_folder else 1
+    number = int(match[2]) if match else int(part[1]) if part else None
+    title = show
+    if nfo and nfo.stat().st_size <= 2_000_000:
+        try:
+            node = ET.parse(nfo).getroot()
+        except (ET.ParseError, ValueError, LookupError):
+            node = None
+        if node is not None and node.tag == "episodedetails":
+            title = node.findtext("showtitle") or show
+            for key in ("season", "episode"):
+                val = (node.findtext(key) or "").strip()
+                if re.fullmatch(r"[0-9]{1,4}", val):
+                    if key == "season":
+                        season = int(val)
+                    else:
+                        number = int(val)
+    if number is None:
+        return None
+    return {
+        "show_id": hashlib.sha256(show.encode()).hexdigest()[:24],
+        "show": title.strip() or show,
+        "season": season,
+        "episode": number,
+    }
+
+
+def cycle(root, db, cache, manual, interval, parent_pid, series=False):
+    films, complete = scan(root, manual, series)
+    sources = "episode_sources" if series else "film_sources"
+    known = dict(db.execute(f"SELECT path,id FROM {sources}"))
     visible = set()
+    shows = {}
     pending = []
     for rel, (video, signature, external, nfo, poster) in films.items():
-        movie_id = known.get(rel) or ("film-" + uuid.uuid4().hex)
+        episode = episode_info(video, root, nfo) if series else None
+        if series and episode is None:
+            continue
+        if episode:
+            folder = root / video.relative_to(root).parts[0]
+            show_id = episode["show_id"]
+            if show_id not in shows:
+                nfo_file = folder / "tvshow.nfo"
+                info = metadata(
+                    folder,
+                    nfo_file
+                    if nfo_file.is_file() and not nfo_file.is_symlink()
+                    else None,
+                    show_id,
+                )
+                if not nfo_file.is_file():
+                    info["title"] = episode["show"]
+                art = next(
+                    (
+                        p
+                        for p in (folder / "poster.jpg", folder / "poster.png")
+                        if p.is_file() and not p.is_symlink()
+                    ),
+                    None,
+                )
+                shows[show_id] = info["title"]
+                with db:
+                    db.execute(
+                        """INSERT INTO shows(id,metadata,poster) VALUES(?,?,?)
+                        ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,poster=excluded.poster
+                        WHERE metadata!=excluded.metadata OR poster IS NOT excluded.poster""",
+                        (
+                            show_id,
+                            json.dumps(info),
+                            str(art.relative_to(root)) if art else None,
+                        ),
+                    )
+            episode["show"] = shows[show_id]
+        movie_id = known.get(rel) or (
+            ("episode-" if series else "film-") + uuid.uuid4().hex
+        )
         visible.add(movie_id)
         row = db.execute(
-            "SELECT stamp,tracks,retry FROM film_sources WHERE id=?", (movie_id,)
+            f"SELECT stamp,tracks,retry FROM {sources} WHERE id=?", (movie_id,)
         ).fetchone()
         valid = row and row[0] == signature and row[1] is not None
         tracks = json.loads(row[1]) if valid else {}
@@ -339,21 +445,30 @@ def cycle(root, db, cache, manual, interval, parent_pid):
             details = metadata(video, None, movie_id)
         with db:
             db.execute(
-                """INSERT INTO film_sources(path,id,stamp) VALUES(?,?,?)
+                f"""INSERT INTO {sources}(path,id,stamp) VALUES(?,?,?)
             ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,tracks=NULL,retry=0
-            WHERE film_sources.stamp!=excluded.stamp""",
+            WHERE {sources}.stamp!=excluded.stamp""",
                 (rel, movie_id, signature),
             )
             assets = {"video": rel, "poster": poster, "subtitles": tracks}
+            if series:
+                details["series"] = episode
+                assets["series"] = True
+                assets["sidecars"] = {
+                    key: {"label": label, "file": str(path.relative_to(root))}
+                    for (key, label), path in external.items()
+                }
             publish(db, movie_id, details, assets)
     if complete:
-        for (mid,) in db.execute("SELECT id FROM film_assets").fetchall():
+        for (mid,) in db.execute(
+            f"SELECT id FROM film_assets JOIN {sources} USING(id)"
+        ).fetchall():
             if mid not in visible:
                 with db:
                     db.execute("DELETE FROM movies WHERE id=?", (mid,))
                     db.execute("DELETE FROM film_assets WHERE id=?", (mid,))
     print(
-        f"Film scan: {len(visible)} imported, {len(pending)} pending subtitle checks.",
+        f"{sources} scan: {len(visible)} imported, {len(pending)} pending subtitle checks.",
         flush=True,
     )
     deadline = time.monotonic() + interval
@@ -373,7 +488,7 @@ def cycle(root, db, cache, manual, interval, parent_pid):
                 raise ValueError("movie changed during extraction")
             with db:
                 db.execute(
-                    "UPDATE film_sources SET tracks=?,retry=0 WHERE id=? AND stamp=?",
+                    f"UPDATE {sources} SET tracks=?,retry=0 WHERE id=? AND stamp=?",
                     (json.dumps(tracks), mid, sig),
                 )
                 db.execute(
@@ -383,7 +498,7 @@ def cycle(root, db, cache, manual, interval, parent_pid):
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             with db:
                 db.execute(
-                    "UPDATE film_sources SET retry=? WHERE id=?",
+                    f"UPDATE {sources} SET retry=? WHERE id=?",
                     (time.time() + 3600, mid),
                 )
             print("Subtitle import:", rel, str(error), file=sys.stderr)
@@ -393,19 +508,23 @@ def cycle(root, db, cache, manual, interval, parent_pid):
 
 
 def main():
-    root, database, cache = map(Path, sys.argv[1:])
+    root, database, cache = map(Path, sys.argv[1:4])
+    series = sys.argv[4] == "series"
+    sources = "episode_sources" if series else "film_sources"
     parent_pid = os.getppid()
     paths = json.loads(sys.stdin.readline())
     with (
-        open(str(database) + ".import.lock", "a") as lock,
+        open(
+            str(database) + (".series.lock" if series else ".import.lock"), "a"
+        ) as lock,
         contextlib.closing(sqlite3.connect(database, timeout=10)) as db,
     ):
         fcntl.flock(lock, fcntl.LOCK_EX)
         manual = {identity(Path(path).stat()) for path in paths}
-        db.execute("""CREATE TABLE IF NOT EXISTS film_sources (
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {sources} (
             path TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,stamp TEXT NOT NULL,tracks TEXT,retry REAL DEFAULT 0)""")
         while os.getppid() == parent_pid:
-            cycle(root, db, cache, manual, 300, parent_pid)
+            cycle(root, db, cache, manual, 300, parent_pid, series)
 
 
 if __name__ == "__main__":

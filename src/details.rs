@@ -1,0 +1,293 @@
+use axum::{
+    Json,
+    extract::{Path, Query, Request, State},
+    http::StatusCode,
+    response::Response,
+};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
+use std::{path::PathBuf, process::Command};
+
+use crate::{
+    catalog::{self, Movie},
+    tv::{
+        ApiResult, App, PlayerQuery, asset_url, internal, movie_files, playback_footer, serve_asset,
+    },
+};
+
+fn button(label: &str, icon: &str, action: String, layout: &str) -> Value {
+    json!({"type":"button","label":label,"icon":icon,"action":action,"layout":layout})
+}
+
+fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value {
+    let mut lines = Vec::new();
+    if let Some(year) = movie.year {
+        lines.push(year.to_string());
+    }
+    if let Some(runtime) = movie.runtime_minutes {
+        lines.push(format!("{runtime} min"));
+    }
+    lines.extend(movie.genres.iter().cloned());
+    let mut text = Vec::new();
+    if !lines.is_empty() {
+        text.push(lines.join(" · "));
+    }
+    if let Some(plot) = &movie.overview {
+        text.push(plot.clone());
+    }
+    if let Some(director) = &movie.director {
+        text.push(format!("Director · {director}"));
+    }
+    if !movie.cast.is_empty() {
+        text.push(format!(
+            "Cast · {}",
+            movie
+                .cast
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut items = buttons;
+    let layout = if let Some(url) = poster {
+        items.push(json!({"type":"space","layout":"0,0,3,5","image":url,"imageFiller":"fit"}));
+        "3,0,9,5"
+    } else {
+        "0,0,12,5"
+    };
+    if !text.is_empty() {
+        items.push(json!({"type":"space","color":"msx-glass","layout":layout,"text":text.join("{br}{br}")}));
+    }
+    json!({"type":"pages","headline":movie.title,"pages":[{"items":items}]})
+}
+
+pub(crate) async fn video(
+    State(app): App,
+    Path(id): Path<String>,
+    Query(query): Query<PlayerQuery>,
+) -> ApiResult<Json<Value>> {
+    let files = movie_files(&app, &id)?;
+    let db = app.db.lock().unwrap();
+    let entry = catalog::entries(&db, &app.profile, Some(&id))
+        .map_err(internal)?
+        .pop()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let label = if entry.playback.position_seconds >= 1.0 {
+        playback_footer(entry.playback.position_seconds, false, None)
+    } else {
+        "Play".to_owned()
+    };
+    let mut play = format!(
+        "execute:{}/msx/play/{id}?player={}",
+        app.base,
+        query.player.name()
+    );
+    if let Some(key) = query.subtitle
+        && files.sidecars.contains_key(&key)
+    {
+        play.push_str(&format!("&subtitle={key}"));
+    }
+    let buttons = vec![
+        button(&label, "play-arrow", play, "0,5,6,1"),
+        button(
+            "Media info",
+            "info",
+            format!("content:{}/msx/media-info/{id}", app.base),
+            "6,5,6,1",
+        ),
+    ];
+    let image = files
+        .poster
+        .map(|path| asset_url(&app, "poster", &id, &path));
+    Ok(Json(overview(&entry.movie, image, buttons)))
+}
+
+pub(crate) async fn show(
+    State(app): App,
+    Path(id): Path<String>,
+    Query(query): Query<PlayerQuery>,
+) -> ApiResult<Json<Value>> {
+    let db = app.db.lock().unwrap();
+    let (data, poster): (String, bool) = db
+        .query_row(
+            "SELECT metadata,poster IS NOT NULL FROM shows WHERE id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let info: Movie = serde_json::from_str(&data).map_err(internal)?;
+    let image = poster.then(|| format!("{}/media/show-poster/{id}", app.base));
+    Ok(Json(overview(
+        &info,
+        image,
+        vec![button(
+            "Seasons",
+            "list",
+            format!(
+                "content:{}/msx/show/{id}?player={}",
+                app.base,
+                query.player.name()
+            ),
+            "0,5,6,1",
+        )],
+    )))
+}
+
+pub(crate) async fn show_poster(
+    State(app): App,
+    Path(id): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    let relative: String = app
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT poster FROM shows WHERE id=?1 AND poster IS NOT NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let path = crate::importer::resolve(
+        app.series.as_ref().ok_or(StatusCode::NOT_FOUND)?,
+        std::path::Path::new(&relative),
+    )?;
+    serve_asset(&relative, &path, req).await
+}
+
+fn probe(path: PathBuf) -> anyhow::Result<Value> {
+    let output = Command::new("ffprobe").args(["-v","error","-show_entries",
+        "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
+        "-of","json"]).arg(path).output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "FFprobe could not inspect this video"
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn language(code: &str) -> &str {
+    match code {
+        "eng" | "en" => "English",
+        "dan" | "da" => "Danish",
+        "vie" | "vi" => "Vietnamese",
+        "und" | "" => "Unspecified language",
+        _ => code,
+    }
+}
+
+fn stream_text(s: &Value) -> Option<(&'static str, String)> {
+    let codec = s["codec_name"].as_str().unwrap_or("unknown");
+    let label = match codec {
+        "ac3" => "Dolby Digital",
+        "eac3" => "Dolby Digital Plus",
+        "subrip" => "SubRip",
+        "truehd" => "Dolby TrueHD",
+        _ => codec,
+    };
+    let codec = if label == codec {
+        codec.to_ascii_uppercase()
+    } else {
+        label.to_string()
+    };
+    let mut parts = vec![codec];
+    let kind = match s["codec_type"].as_str()? {
+        "video" if s["disposition"]["attached_pic"] != 1 => {
+            if let (Some(w), Some(h)) = (s["width"].as_u64(), s["height"].as_u64()) {
+                parts.push(format!("{w} × {h}"));
+            }
+            match s["color_transfer"].as_str() {
+                Some("smpte2084") => parts.push("HDR (PQ)".into()),
+                Some("arib-std-b67") => parts.push("HDR (HLG)".into()),
+                _ => {}
+            }
+            "Video"
+        }
+        kind @ ("audio" | "subtitle") => {
+            parts.push(language(s["tags"]["language"].as_str().unwrap_or("")).to_owned());
+            if let Some(layout) = s["channel_layout"].as_str() {
+                parts.push(layout.into());
+            } else if let Some(channels) = s["channels"].as_u64() {
+                parts.push(format!("{channels} channels"));
+            }
+            if let Some(name) = s["tags"]["title"].as_str().filter(|name| !name.is_empty()) {
+                parts.push(name.into());
+            }
+            for (flag, label) in [
+                ("default", "default"),
+                ("forced", "forced"),
+                ("hearing_impaired", "SDH"),
+            ] {
+                if s["disposition"][flag] == 1 {
+                    parts.push(label.into());
+                }
+            }
+            if kind == "audio" { "Audio" } else { "Subtitle" }
+        }
+        _ => return None,
+    };
+    Some((kind, parts.join(" · ")))
+}
+
+pub(crate) async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let files = movie_files(&app, &id)?;
+    let name = files
+        .video
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let info = tokio::task::spawn_blocking(move || probe(files.video))
+        .await
+        .map_err(internal)?;
+    let mut rows = vec![("File", name)];
+    if let Ok(info) = info {
+        if let Some(format) = info["format"]["format_name"].as_str() {
+            let container = match format {
+                "matroska,webm" => "Matroska / WebM",
+                "mov,mp4,m4a,3gp,3g2,mj2" => "MP4 / QuickTime",
+                name => name,
+            };
+            let size = info["format"]["size"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|bytes| format!(" · {:.2} GiB", bytes as f64 / 1_073_741_824.0))
+                .unwrap_or_default();
+            rows.push(("Container", format!("{container}{size}")));
+        }
+        if let Some(seconds) = info["format"]["duration"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+        {
+            let n = seconds as u64;
+            rows.push((
+                "Duration",
+                format!("{}:{:02}:{:02}", n / 3600, (n / 60) % 60, n % 60),
+            ));
+        }
+        if let Some(streams) = info["streams"].as_array() {
+            rows.extend(streams.iter().filter_map(stream_text));
+        }
+    } else {
+        rows.push((
+            "Tracks",
+            "MediaCave could not read the stream information.".into(),
+        ));
+    }
+    for track in files.subtitles.values() {
+        rows.push(("Prepared text subtitle", track.label.clone()));
+    }
+    let items = rows
+        .into_iter()
+        .map(|(heading, text)| json!({"title":format!("{heading} · {text}")}))
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"type":"pages","headline":"Media info","template":{"type":"default","layout":"0,0,12,1","centration":"title"},"items":items}),
+    ))
+}

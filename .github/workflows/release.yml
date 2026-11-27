@@ -69,6 +69,7 @@ jobs:
           archive="mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz"
           mkdir -p dist/package/examples
           docker cp mediacave-smoke:/usr/local/bin/bui-media-cave dist/package/bui-media-cave
+          python3 tests/series_playback.py dist/package/bui-media-cave "$fixtures/media"
           headers="$(readelf -l dist/package/bui-media-cave)"
           [[ "$headers" != *INTERP* ]]
           cp README.md dist/package/

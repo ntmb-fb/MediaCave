@@ -17,7 +17,7 @@
         this.handleData = function (message) {
             var data = message && message.data;
             if (!data || !data.launch ||
-                    !/^\/msx\/vlc-result\/[A-Za-z0-9_-]+\/[a-f0-9]{32}$/.test(data.resultPath)) {
+                    !/^\/msx\/vlc-result\/[A-Za-z0-9_-]+\/[a-f0-9]{32}(?:\?subtitle=[a-z-]{1,32})?$/.test(data.resultPath)) {
                 return;
             }
             pending[data.launch.id] = data.resultPath;
@@ -31,13 +31,15 @@
             var path = pending[event.id];
             delete pending[event.id];
             if (event.code === -2) {
-                TVXInteractionPlugin.warn("Install VLC on the Shield to use Movies in VLC.");
+                TVXInteractionPlugin.warn("Install VLC on the Shield to play this video.");
             } else if (event.code === -1 && event.extra) {
                 var request = new XMLHttpRequest();
                 request.open("POST", path, true);
                 request.setRequestHeader("Content-Type", "application/json");
                 request.onload = function () {
-                    if (request.status === 204) {
+                    if (request.status === 200) {
+                        TVXInteractionPlugin.executeAction(JSON.parse(request.responseText).action);
+                    } else if (request.status === 204) {
                         TVXInteractionPlugin.executeAction("reload:content");
                     } else {
                         TVXInteractionPlugin.warn("MediaCave could not save the VLC position.");

@@ -1,7 +1,7 @@
 # BuiMediaCave
 
 BuiMediaCave is a Rust NAS prototype for Media Station X and read-only MCP.
-It plays sample movies, shares one household profile, and shows photo albums.
+It plays movies and TV episodes, shares one household profile, and shows photo albums.
 
 ## Run the sample catalog
 
@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.2.1" serve \
+  "$DOCKERHUB_NAME/mediacave:0.3.0" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -73,6 +73,42 @@ Add a sidecar to the share for the next scan. The worker stores prepared subtitl
 The Docker image includes Python, FFprobe, and FFmpeg. For a native install, make these commands available on the NAS.
 Set `MEDIACAVE_FILM_DIR` to the film directory before starting the server to enable the importer.
 The importer reads original movie files. Both TVs continue to stream those files through MediaCave.
+
+## View title and media information
+
+Select a movie or episode to open its details on either TV.
+The page shows the available poster, plot, cast, director, genres, and runtime.
+Choose **Play** or **Resume** to start playback.
+Open **Media info** to see the container, resolution, video codec, audio tracks, subtitles, and default track flags.
+Select a TV show to read its overview, then choose **Seasons** to browse its episodes.
+
+## Watch TV shows
+
+Mount the series share read-only. Add both options to the Docker command before the image name.
+
+```sh
+--mount type=bind,src=/volume1/serie,dst=/serie,readonly \
+--env MEDIACAVE_SERIES_DIR=/serie
+```
+
+Use the actual NAS volume path for your share.
+Use one folder per show, for example `Chuck/Season 01/Chuck - S01E01.m4v`.
+MediaCave reads episode NFO files, `S01E02` filenames, and numbered parts such as `1of6`.
+It checks untagged episode subtitles for common Danish, English, or Vietnamese words.
+Use a language suffix such as `.da.srt` when MediaCave cannot identify the language.
+
+Open **TV Shows**, choose a show and season, then select an episode.
+The LG plays the original file and offers the subtitle button when text tracks are ready.
+The Shield opens VLC. Use VLC's track menu for embedded subtitles.
+For adjacent subtitle files in VLC, mount the NAS share in Shield storage settings.
+Set `MEDIACAVE_SHIELD_SERIES_DIR` to the series directory as it appears on the Shield, such as `/storage/MyNAS/serie`.
+Give VLC permission to read that directory. Open the episode options in Media Station X to choose a sidecar language.
+VLC streams the original video over HTTP and opens the selected subtitle from the mounted share.
+
+Press **Back** to save the position and return to the list.
+When an episode finishes, MediaCave plays the next available episode in the same show.
+Autoplay continues across numbered seasons and stops after the last episode. Specials play in their own sequence.
+Both TVs use the same household position for each episode.
 
 ## Run the Linux binary
 

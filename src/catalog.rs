@@ -59,6 +59,10 @@ pub struct Movie {
 
 #[derive(Clone, Deserialize)]
 pub struct MovieFiles {
+    #[serde(default)]
+    pub series: bool,
+    #[serde(default)]
+    pub sidecars: BTreeMap<String, Subtitle>,
     pub video: PathBuf,
     pub poster: Option<PathBuf>,
     pub subtitles: BTreeMap<String, Subtitle>,
@@ -163,6 +167,8 @@ impl Library {
             movies.insert(
                 id.clone(),
                 MovieFiles {
+                    series: false,
+                    sidecars: BTreeMap::new(),
                     video,
                     poster,
                     subtitles,
@@ -282,6 +288,7 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
     db.execute_batch(
         "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS shows (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, poster TEXT);
          CREATE TABLE IF NOT EXISTS film_assets (id TEXT PRIMARY KEY, assets TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS playback (
@@ -296,6 +303,7 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
     )?;
     let transaction = db.transaction()?;
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
+    transaction.execute("DELETE FROM shows", [])?;
     transaction.execute("DELETE FROM film_assets", [])?;
     transaction.execute("DELETE FROM movies", [])?;
     for movie in movies {
@@ -329,7 +337,7 @@ pub fn entries(
     let mut statement = db.prepare(
         "SELECT m.metadata, COALESCE(p.position, 0), COALESCE(p.watched, 0)
          FROM movies m LEFT JOIN playback p ON m.id = p.movie AND p.profile = ?1
-         WHERE (?2 IS NULL OR m.id = ?2)",
+         WHERE ((?2 IS NULL AND json_extract(m.metadata, '$.series') IS NULL) OR m.id = ?2)",
     )?;
     let rows = statement.query_map(params![profile, movie_id], |row| {
         Ok((

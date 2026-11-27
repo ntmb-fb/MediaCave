@@ -20,10 +20,10 @@ pub fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, StatusCode> {
     Ok(path)
 }
 
-pub fn start(root: &Path, db: &Path, captions: &Path, manual: String) -> Result<()> {
+pub fn start(root: &Path, db: &Path, captions: &Path, manual: &str, kind: &str) -> Result<()> {
     anyhow::ensure!(
         root.is_dir(),
-        "Film share is unavailable: {}",
+        "Media share is unavailable: {}",
         root.display()
     );
     std::fs::create_dir_all(captions)?;
@@ -32,10 +32,12 @@ pub fn start(root: &Path, db: &Path, captions: &Path, manual: String) -> Result<
         .arg(root)
         .arg(db)
         .arg(captions)
+        .arg(kind)
         .stdin(Stdio::piped());
     let mut child = cmd
         .spawn()
         .context("Start film import worker with python3")?;
+    let manual = manual.to_owned();
     thread::spawn(move || {
         loop {
             let mut input_pipe = child.stdin.take();
