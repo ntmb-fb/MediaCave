@@ -156,6 +156,10 @@ pub async fn serve(
         .route("/msx/start.json", get(start))
         .route("/msx/menu.json", get(menu))
         .route("/msx/movies.json", get(movies_page))
+        .route(
+            "/msx/watched/{kind}/{id}/{value}",
+            post(crate::details::set_watched),
+        )
         .route("/msx/details/{id}", get(crate::details::video))
         .route("/msx/media-info/{id}", get(crate::details::media_info))
         .route("/msx/show/{show}/details", get(crate::details::show))
@@ -666,7 +670,7 @@ async fn progress(
     Ok(msx_action(json!({ "action": "[]" })))
 }
 
-fn msx_action(data: Value) -> Json<Value> {
+pub(crate) fn msx_action(data: Value) -> Json<Value> {
     Json(json!({"response": {"status": 200, "text": "OK", "data": data}}))
 }
 

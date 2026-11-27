@@ -70,7 +70,7 @@ def check():
     for _ in range(150):
         try:
             s1, s2 = season_pages()
-            first, second = map(play_url, s1)
+            first, second = map(play_url, s1[:2])
             last = play_url(s2[0])
             if "button:content:action" in play(first)["data"]["properties"]:
                 break
@@ -79,7 +79,7 @@ def check():
         time.sleep(0.1)
     else:
         raise AssertionError("Series or subtitles did not appear")
-    assert [i["title"].split(" · ")[0] for i in s1] == ["E02", "E10"]
+    assert [i["title"].split(" · ")[0] for i in s1[:2]] == ["E02", "E10"]
     assert all(
         "episode-" not in i["action"]
         for i in request(base + "/msx/movies.json")["items"]
@@ -110,6 +110,23 @@ def check():
     assert report(vlc, 0, 0) == b""
     props = play(last)["data"]["properties"]
     assert play(props["trigger:complete"].split(":", 1)[1])["action"] == "player:stop"
+    assert play(action(season_pages()[1][-1]))["action"] == "reload:content"
+    assert season_pages()[1][0]["titleFooter"] == ""
+    assert season_pages()[0][0]["titleFooter"] == "Watched"
+    first_detail = request(action(s1[0]))["pages"][0]["items"]
+    toggle = next(b for b in first_detail if b.get("label") == "Mark unwatched")
+    assert play(action(toggle))["action"] == "reload:content"
+    assert season_pages()[0][0]["titleFooter"] == ""
+    show = request(base + "/msx/shows.json")["items"][1]
+    group = next(
+        b
+        for b in request(action(show))["pages"][0]["items"]
+        if b.get("label") == "Mark watched"
+    )
+    assert play(action(group))["action"] == "reload:content"
+    assert all(
+        e["titleFooter"] == "Watched" for season in season_pages() for e in season[:-1]
+    )
     return first
 
 

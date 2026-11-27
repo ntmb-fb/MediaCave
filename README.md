@@ -79,6 +79,8 @@ The importer reads original movie files. Both TVs continue to stream those files
 Select a movie or episode to open its details on either TV.
 The page shows the available poster, plot, cast, director, genres, and runtime.
 Choose **Play** or **Resume** to start playback.
+Choose **Mark watched** or **Mark unwatched** to set the household status and clear the saved position.
+Use the same control on a show or season to update all its imported episodes.
 Open **Media info** to see the container, resolution, video codec, audio tracks, subtitles, and default track flags.
 Select a TV show to read its overview, then choose **Seasons** to browse its episodes.
 

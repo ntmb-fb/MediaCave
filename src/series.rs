@@ -107,6 +107,7 @@ pub(crate) async fn season(
         episodes.first().ok_or(StatusCode::NOT_FOUND)?.show,
         season_label(season)
     );
+    let all_watched = episodes.iter().all(|e| e.watched);
     let mut items = Vec::new();
     for e in episodes {
         let play = format!(
@@ -134,6 +135,12 @@ pub(crate) async fn season(
         }
         items.push(item);
     }
+    let label = if all_watched {
+        "Mark season unwatched"
+    } else {
+        "Mark season watched"
+    };
+    items.push(json!({"title":label,"icon":"check","action":crate::details::watched_action(&app.base,&format!("show/{show}"),all_watched,Some(season))}));
     Ok(Json(page(&title, items)))
 }
 

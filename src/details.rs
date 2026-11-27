@@ -19,6 +19,50 @@ fn button(label: &str, icon: &str, action: String, layout: &str) -> Value {
     json!({"type":"button","label":label,"icon":icon,"action":action,"layout":layout})
 }
 
+pub(crate) fn watched_action(base: &str, path: &str, watched: bool, season: Option<u32>) -> String {
+    let query = season.map(|n| format!("?season={n}")).unwrap_or_default();
+    format!("execute:{base}/msx/watched/{path}/{}{query}", !watched)
+}
+
+pub(crate) fn watched_label(watched: bool) -> &'static str {
+    if watched {
+        "Mark unwatched"
+    } else {
+        "Mark watched"
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct WatchedQuery {
+    season: Option<u32>,
+}
+
+pub(crate) async fn set_watched(
+    State(app): App,
+    Path((kind, id, value)): Path<(String, String, bool)>,
+    Query(query): Query<WatchedQuery>,
+) -> ApiResult<Json<Value>> {
+    if !matches!(kind.as_str(), "video" | "show") || (kind == "video" && query.season.is_some()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let db = app.db.lock().unwrap();
+    let changed = db
+        .execute(
+            "INSERT INTO playback(profile,movie,position,watched,session)
+         SELECT ?1,id,0,?2,'' FROM movies
+         WHERE (?3='video' AND id=?4) OR
+               (?3='show' AND json_extract(metadata,'$.series.show_id')=?4
+                AND (?5 IS NULL OR json_extract(metadata,'$.series.season')=?5))
+         ON CONFLICT(profile,movie) DO UPDATE SET position=0,watched=excluded.watched,session=''",
+            rusqlite::params![app.profile, value, kind, id, query.season],
+        )
+        .map_err(internal)?;
+    if changed == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(crate::tv::msx_action(json!({"action":"reload:content"})))
+}
+
 fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value {
     let mut lines = Vec::new();
     if let Some(year) = movie.year {
@@ -90,12 +134,23 @@ pub(crate) async fn video(
         play.push_str(&format!("&subtitle={key}"));
     }
     let buttons = vec![
-        button(&label, "play-arrow", play, "0,5,6,1"),
+        button(&label, "play-arrow", play, "0,5,4,1"),
         button(
             "Media info",
             "info",
             format!("content:{}/msx/media-info/{id}", app.base),
-            "6,5,6,1",
+            "4,5,4,1",
+        ),
+        button(
+            watched_label(entry.playback.watched),
+            "check",
+            watched_action(
+                &app.base,
+                &format!("video/{id}"),
+                entry.playback.watched,
+                None,
+            ),
+            "8,5,4,1",
         ),
     ];
     let image = files
@@ -119,21 +174,38 @@ pub(crate) async fn show(
         .optional()
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let all_watched: bool = db
+        .query_row(
+            "SELECT coalesce(min(coalesce(p.watched,0)),0)
+        FROM movies m LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
+        WHERE json_extract(metadata,'$.series.show_id')=?2",
+            (&app.profile, &id),
+            |r| r.get(0),
+        )
+        .map_err(internal)?;
     let info: Movie = serde_json::from_str(&data).map_err(internal)?;
     let image = poster.then(|| format!("{}/media/show-poster/{id}", app.base));
     Ok(Json(overview(
         &info,
         image,
-        vec![button(
-            "Seasons",
-            "list",
-            format!(
-                "content:{}/msx/show/{id}?player={}",
-                app.base,
-                query.player.name()
+        vec![
+            button(
+                "Seasons",
+                "list",
+                format!(
+                    "content:{}/msx/show/{id}?player={}",
+                    app.base,
+                    query.player.name()
+                ),
+                "0,5,6,1",
             ),
-            "0,5,6,1",
-        )],
+            button(
+                watched_label(all_watched),
+                "check",
+                watched_action(&app.base, &format!("show/{id}"), all_watched, None),
+                "6,5,6,1",
+            ),
+        ],
     )))
 }
 
