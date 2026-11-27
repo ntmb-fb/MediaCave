@@ -23,25 +23,22 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ## Run on an Intel NAS with Docker
 
-Use the `linux/amd64` image from Docker Hub. Set `DOCKERHUB_NAME` to the Docker Hub account used for the release.
-To use the optional sample catalog, copy its JSON file and media to the NAS.
-Replace the paths and the IP address in this example with your own.
+### Synology Container Manager
 
-```sh
-docker run -d --name mediacave --restart unless-stopped \
-  -p 192.168.1.20:8090:8090 \
-  --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
-  --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
-  --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.4.2" serve \
-  --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
-  --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
-```
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.3`.
+2. Create a standalone container. Keep the image's default execution command.
+3. Map local TCP port `8090` to container port `8090`.
+4. In **Environment**, set `MEDIACAVE_BASE_URL` to the address your TVs use, such as `http://192.168.8.26:8090`.
+5. If your shares use a DSM reader group, set `PGID` to that group's numeric ID.
+6. Mount your media folders read-only. Use the paths in the table below.
+7. Mount your existing Docker volume read/write at `/state`. It contains your settings, catalog, and resume database.
+8. Stop the previous container before starting its replacement. Open the base URL followed by `/settings`.
 
-The container runs as UID and GID `10001`. Give this user read access to the media and catalog.
-Docker initializes the named volume with write access for this user.
-The volume keeps the SQLite database and thumbnails when you replace the container.
-If the Docker Hub repository is private, run `docker login` before starting the container.
+The container launcher sets the service identity before it starts MediaCave.
+The service runs as UID `10001` and uses `PGID` as its primary group. The default group is `10001`.
+The launcher preserves the state volume group and supplementary groups supplied by Docker.
+If you set a non-root Docker user explicitly, Docker manages its groups. Include the reader group in that user's groups.
+An explicit `--base-url` takes precedence over `MEDIACAVE_BASE_URL`.
 
 ## Automatically import the film share
 
@@ -62,8 +59,7 @@ Keep original media in the film share, including the T folder. Removing a bind m
 | Home videos | `/volume1/video/HomeVideos` | `/video/HomeVideos` |
 | Miscellaneous videos | `/volume1/video/Misc` | `/video/Misc` |
 
-Set `MEDIACAVE_SERIES_DIR=/serie` for TV shows.
-MediaCave detects the other mounts at these paths.
+MediaCave detects each source at the listed path. Set `MEDIACAVE_SERIES_DIR` if your series mount uses another path.
 For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, `MEDIACAVE_HOMEVIDEOS_DIR`, or `MEDIACAVE_MISC_VIDEO_DIR`.
 
 MediaCave scans the mounted folders at startup and about every five minutes.
@@ -157,11 +153,10 @@ Select a TV show to read its overview, then choose **Seasons** to browse its epi
 
 ## Watch TV shows
 
-Mount the series share read-only. Add both options to the Docker command before the image name.
+Mount the series share read-only at `/serie`. For the Docker CLI, use the following option before the image name.
 
 ```sh
---mount type=bind,src=/volume1/serie,dst=/serie,readonly \
---env MEDIACAVE_SERIES_DIR=/serie
+--mount type=bind,src=/volume1/serie,dst=/serie,readonly
 ```
 
 Use the actual NAS volume path for your share.

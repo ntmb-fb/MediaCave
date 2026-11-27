@@ -7,3 +7,4 @@
 !examples/
 examples/*
 !examples/mediacave-settings-mcp.mjs
+!docker-entrypoint.sh

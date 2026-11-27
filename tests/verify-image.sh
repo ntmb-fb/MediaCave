@@ -9,6 +9,7 @@ cleanup() {
   if [[ "$?" != 0 ]]; then
     docker logs mediacave-smoke || true
   fi
+  docker rm -f mediacave-standalone >/dev/null 2>&1 || true
   docker rm -fv mediacave-smoke >/dev/null 2>&1 || true
   rm -rf "$fixtures"
 }
@@ -40,6 +41,33 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
 python3 tests/import_playback.py http://127.0.0.1:8090 "$fixtures/film/T/Test Film (2020).mkv"
 
 docker stats --no-stream --format 'Smoke container RAM {{.MemUsage}}' mediacave-smoke
+docker exec mediacave-smoke awk '/^(Uid|Gid):/ { if ($2 != 10001 || $3 != 10001) exit 1 }' /proc/1/status
+docker stop mediacave-smoke >/dev/null
+mkdir -p "$fixtures/photo/Album" "$fixtures/serie"
+sudo chgrp 65542 "$fixtures/photo"
+chmod 750 "$fixtures/photo"
+docker run -d --name mediacave-standalone --volumes-from mediacave-smoke \
+  -p 127.0.0.1:18090:8090 \
+  -e PGID=65542 -e MEDIACAVE_BASE_URL=http://localhost:18090 \
+  -v "$fixtures/photo:/photo:ro" -v "$fixtures/serie:/serie:ro" mediacave-release
+base=http://localhost:18090
+curl -4fsS --retry 10 --retry-all-errors --retry-delay 1 "$base/settings" -o /dev/null
+docker exec mediacave-standalone awk '
+  /^Uid:/ { if ($2 != 10001 || $3 != 10001) exit 1 }
+  /^Gid:/ { if ($2 != 65542 || $3 != 65542) exit 1 }
+  /^CapEff:/ { if ($2 !~ /^0+$/) exit 1 }
+' /proc/1/status
+curl -4fsS -H 'Content-Type: application/json' -d '{"source":"photo"}' \
+  "$base/settings/api/browse_library_folders" | jq -e '.folders | any(.name == "Album")'
+curl -4fsS -H 'Content-Type: application/json' -d '{}' \
+  "$base/settings/api/get_library_settings" | jq -e '.sources | any(.source == "series" and .mount == "/serie")'
+curl -4fsS "$base/msx/movies.json?all=true" | jq -e \
+  '.items | any(.title == "Test Film" and .titleFooter == "Resume at 0:32")'
+docker run --rm --user 10001:10001 mediacave-release --version
+if docker run --rm -e PGID=0 mediacave-release --version; then
+  exit 1
+fi
+docker stop mediacave-standalone >/dev/null
 docker run --rm --entrypoint sh mediacave-release -c '! command -v python3'
 docker build -t mediacave-tests - <<'EOF'
 FROM mediacave-release
@@ -59,7 +87,7 @@ for suite in library_import importer_parity; do
 done
 
 mkdir -p dist/package/examples
-docker cp mediacave-smoke:/usr/local/bin/bui-media-cave dist/package/bui-media-cave
+docker cp mediacave-smoke:/usr/local/libexec/bui-media-cave dist/package/bui-media-cave
 python3 tests/series_playback.py dist/package/bui-media-cave "$fixtures/media"
 headers="$(readelf -l dist/package/bui-media-cave)"
 [[ "$headers" != *INTERP* ]]

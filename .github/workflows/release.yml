@@ -56,3 +56,9 @@ jobs:
           docker tag mediacave-release "$image"
           docker push "$image"
           docker buildx imagetools inspect "$image"
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            latest="$DOCKERHUB_NAME/mediacave:latest"
+            docker tag mediacave-release "$latest"
+            docker push "$latest"
+            docker buildx imagetools inspect "$latest"
+          fi

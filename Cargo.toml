@@ -1,12 +1,12 @@
 [package]
 name = "bui-media-cave"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 
 [dependencies]
 anyhow = "1"
 axum = "0.8"
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 percent-encoding = "2.3"
 rusqlite = { version = "0.41", features = ["bundled"] }

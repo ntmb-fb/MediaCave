@@ -8,10 +8,10 @@ RUN cargo build --locked --release --target x86_64-unknown-linux-musl \
     && strip target/x86_64-unknown-linux-musl/release/bui-media-cave
 
 FROM alpine:3.23
-RUN apk add --no-cache ffmpeg imagemagick imagemagick-heic imagemagick-jpeg imagemagick-tiff
-COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/bui-media-cave /usr/local/bin/
+RUN apk add --no-cache setpriv ffmpeg imagemagick imagemagick-heic imagemagick-jpeg imagemagick-tiff
+COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/bui-media-cave /usr/local/libexec/bui-media-cave
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/bui-media-cave
 RUN mkdir /state && chown 10001:10001 /state
-USER 10001:10001
 WORKDIR /state
 EXPOSE 8090
 ENTRYPOINT ["/usr/local/bin/bui-media-cave"]

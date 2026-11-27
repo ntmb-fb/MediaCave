@@ -149,7 +149,13 @@ pub async fn serve(
         );
     }
     let captions = db_path.with_extension("subtitles");
-    let series = std::env::var_os("MEDIACAVE_SERIES_DIR").map(PathBuf::from);
+    let series = std::env::var_os("MEDIACAVE_SERIES_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            FsPath::new("/serie")
+                .is_dir()
+                .then(|| PathBuf::from("/serie"))
+        });
     let db = catalog::open_pilot(db_path, &profile, &movies, film.is_some(), series.is_some())?;
     crate::connections::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {

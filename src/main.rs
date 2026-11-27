@@ -27,7 +27,11 @@ enum Command {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8090")]
         listen: SocketAddr,
-        #[arg(long, default_value = "http://127.0.0.1:8090")]
+        #[arg(
+            long,
+            env = "MEDIACAVE_BASE_URL",
+            default_value = "http://127.0.0.1:8090"
+        )]
         base_url: String,
         #[arg(long, default_value = "/media")]
         media_dir: PathBuf,
