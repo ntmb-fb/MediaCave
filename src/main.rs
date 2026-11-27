@@ -1,4 +1,5 @@
 mod catalog;
+mod importer;
 mod mcp;
 mod tv;
 

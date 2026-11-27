@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.1.3" serve \
+  "$DOCKERHUB_NAME/mediacave:0.2.0" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -42,6 +42,37 @@ The container runs as UID and GID `10001`. Give this user read access to the med
 Docker initializes the named volume with write access for this user.
 The volume keeps the SQLite database and thumbnails when you replace the container.
 If the Docker Hub repository is private, run `docker login` before starting the container.
+
+## Automatically import the film share
+
+To start with the T folder, add these options before the image name in the Docker command above.
+
+```sh
+--mount type=bind,src=/volume1/film/T,dst=/film/T,readonly \
+--env MEDIACAVE_FILM_DIR=/film
+```
+
+Use the actual volume path for your Synology film share. Keep the existing pilot mounts and state volume.
+To expand later, mount the whole share at `/film`. Keep each existing movie at the same path under `/film`.
+
+MediaCave scans the mounted folders at startup and about every five minutes.
+New movies appear in **Movies**, **Movies in VLC**, and **Movies in Kodi**.
+The importer reads local movie NFO files and poster images when available.
+It skips Synology metadata, extras folders, and files already mounted in the pilot.
+The saved position follows the movie ID across scans and restarts.
+
+MediaCave checks adjacent SRT and WebVTT files and embedded text tracks for Danish, English, and Vietnamese.
+Name sidecars like `Movie (2020).da.srt`, `Movie (2020).en.sdh.srt`, or `Movie (2020).vi.vtt`.
+Use UTF-8 or UTF-16 with a byte order mark. Matching files in a `Subs` or `Subtitles` folder also work.
+The importer prefers a sidecar for each language and keeps separate forced and SDH choices when identified.
+FFmpeg reads one movie at a time to prepare missing text tracks. The first pass can take several hours.
+Movies with usable captions appear in **Movies with Subtitles** as the worker finishes them.
+Image subtitles, untagged subtitles, and languages absent from local sources need a matching text sidecar.
+Add a sidecar to the share for the next scan. The worker stores prepared subtitles beside the database in the state volume.
+
+The Docker image includes Python, FFprobe, and FFmpeg. For a native install, make these commands available on the NAS.
+Set `MEDIACAVE_FILM_DIR` to the film directory before starting the server to enable the importer.
+The importer reads original movie files. Both TVs continue to stream those files through MediaCave.
 
 ## Run the Linux binary
 

@@ -15,9 +15,10 @@ use axum::{
     routing::{get, post},
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     services::ServeFile,
@@ -31,6 +32,8 @@ struct Pilot {
     authority: String,
     profile: String,
     library: Library,
+    film: Option<PathBuf>,
+    captions: PathBuf,
     db: Mutex<Connection>,
 }
 
@@ -99,11 +102,23 @@ pub async fn serve(
         .await
         .context("Bind TV listener")?;
     let db = catalog::open_pilot(db_path, &profile, &movies)?;
+    let film = std::env::var_os("MEDIACAVE_FILM_DIR").map(PathBuf::from);
+    let captions = db_path.with_extension("subtitles");
+    if let Some(root) = film.as_ref() {
+        let ignore = library
+            .movies
+            .values()
+            .map(|m| &m.video)
+            .collect::<Vec<_>>();
+        crate::importer::start(root, db_path, &captions, serde_json::to_string(&ignore)?)?;
+    }
     let app = Arc::new(Pilot {
         base: base.to_owned(),
         authority,
         profile,
         library,
+        film,
+        captions,
         db: Mutex::new(db),
     });
     let cors = CorsLayer::new()
@@ -174,7 +189,7 @@ async fn start(State(app): App) -> Json<Value> {
     }))
 }
 
-async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> Json<Value> {
+async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json<Value>> {
     let mut menu = vec![json!({
         "label": "Movies",
         "icon": "movie",
@@ -191,12 +206,7 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> Json<Value> {
             "icon": "movie",
             "data": format!("{}/msx/movies.json?player=kodi", app.base)
         }));
-    } else if app
-        .library
-        .movies
-        .values()
-        .any(|movie| !movie.subtitles.is_empty())
-    {
+    } else if has_lg_subtitles(&app)? {
         menu.push(json!({
             "label": "Movies with Subtitles",
             "icon": "subtitles",
@@ -210,15 +220,49 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> Json<Value> {
             "data": format!("{}/msx/albums.json", app.base)
         }));
     }
-    Json(json!({"headline": "BuiMediaCave", "menu": menu}))
+    Ok(Json(json!({"headline": "BuiMediaCave", "menu": menu})))
+}
+
+fn has_lg_subtitles(app: &Pilot) -> ApiResult<bool> {
+    if app.library.movies.values().any(|m| !m.subtitles.is_empty()) {
+        return Ok(true);
+    }
+    let db = app.db.lock().expect("pilot database lock");
+    db.query_row("SELECT EXISTS(SELECT 1 FROM film_assets WHERE json_extract(assets, '$.subtitles') != '{}')", [], |row| row.get(0))
+        .map_err(internal)
 }
 
 async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiResult<Json<Value>> {
     let db = app.db.lock().expect("pilot database lock");
     let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
+    let mut display = BTreeMap::new();
+    if app.film.is_some() {
+        let mut stmt = db.prepare("SELECT id, json_extract(assets, '$.poster'), json_extract(assets, '$.subtitles') != '{}' FROM film_assets").map_err(internal)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                        r.get::<_, bool>(2)?,
+                    ),
+                ))
+            })
+            .map_err(internal)?;
+        for row in rows {
+            let (id, data) = row.map_err(internal)?;
+            display.insert(id, data);
+        }
+    }
+    for (id, files) in &app.library.movies {
+        display.insert(
+            id.clone(),
+            (files.poster.clone(), !files.subtitles.is_empty()),
+        );
+    }
     let items: Vec<_> = entries
         .into_iter()
-        .filter(|entry| query.player != Player::Html5x || !app.library.movies[&entry.movie.id].subtitles.is_empty())
+        .filter(|entry| query.player != Player::Html5x || display.get(&entry.movie.id).is_some_and(|d| d.1))
         .map(|entry| {
             let movie = entry.movie;
             let position = entry.playback.position_seconds.floor() as u64;
@@ -234,7 +278,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                 "titleFooter": footer,
                 "action": format!("execute:{}/msx/play/{}?player={}", app.base, movie.id, query.player.name()),
             });
-            if let Some(poster) = &app.library.movies[&movie.id].poster {
+            if let Some(poster) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
                 item["image"] = json!(asset_url(&app, "poster", &movie.id, poster));
             }
             item
@@ -313,7 +357,7 @@ async fn play(
     Path(id): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let movie_file = app.library.movies.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let movie_file = movie_files(&app, &id)?;
     if query.player == Player::Html5x && movie_file.subtitles.is_empty() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -539,13 +583,44 @@ fn asset_url(app: &Pilot, kind: &str, id: &str, path: &FsPath) -> String {
     )
 }
 
+fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFiles> {
+    if let Some(files) = app.library.movies.get(id) {
+        return Ok(files.clone());
+    }
+    let root = app.film.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    let assets: String = app
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut files: catalog::MovieFiles = serde_json::from_str(&assets).map_err(internal)?;
+    files.video = crate::importer::resolve(root, &files.video)?;
+    files.poster = files
+        .poster
+        .and_then(|p| crate::importer::resolve(root, &p).ok());
+    files.subtitles.retain(|_, t| {
+        if let Ok(p) = crate::importer::resolve(&app.captions, &t.file) {
+            t.file = p;
+            true
+        } else {
+            false
+        }
+    });
+    Ok(files)
+}
+
 async fn movie_file(
     State(app): App,
     Path(file): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let movie = app.library.movies.get(id).ok_or(StatusCode::NOT_FOUND)?;
+    let movie = movie_files(&app, id)?;
     serve_asset(&file, &movie.video, req).await
 }
 
@@ -554,12 +629,8 @@ async fn subtitle_file(
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let language = file.strip_suffix(".vtt").ok_or(StatusCode::NOT_FOUND)?;
-    let track = app
-        .library
-        .movies
-        .get(&id)
-        .and_then(|movie| movie.subtitles.get(language))
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let files = movie_files(&app, &id)?;
+    let track = files.subtitles.get(language).ok_or(StatusCode::NOT_FOUND)?;
     let size = tokio::fs::metadata(&track.file)
         .await
         .map_err(internal)?
@@ -610,12 +681,8 @@ async fn poster_file(
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let poster = app
-        .library
-        .movies
-        .get(id)
-        .and_then(|movie| movie.poster.as_ref())
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let files = movie_files(&app, id)?;
+    let poster = files.poster.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     serve_asset(&file, poster, req).await
 }
 

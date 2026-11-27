@@ -41,10 +41,16 @@ jobs:
           }
           trap cleanup EXIT
           sh examples/make-pilot-media.sh "$fixtures/media"
+          mkdir -p "$fixtures/film/T"
+          cp "$fixtures/media/two-tracks.mkv" "$fixtures/film/T/Test Film (2020).mkv"
+          for lang in da vi es; do
+            cp "$fixtures/media/sample.en.srt" "$fixtures/film/T/Test Film (2020).$lang.srt"
+          done
           docker run -d --name mediacave-smoke \
             -p 127.0.0.1:8090:8090 \
             --mount "type=bind,src=$fixtures/media,dst=/media,readonly" \
             --mount "type=bind,src=$PWD/examples/pilot.json,dst=/config/pilot.json,readonly" \
+            --mount "type=bind,src=$fixtures/film,dst=/film,readonly" -e MEDIACAVE_FILM_DIR=/film \
             -v /state mediacave-release
 
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 \
@@ -57,6 +63,8 @@ jobs:
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
             | docker exec -i mediacave-smoke bui-media-cave mcp --db /state/pilot.sqlite \
             | jq -e '[.result.tools[].name] | sort == ["movie_details","recommend_movies","search_movies"]'
+
+          python3 tests/import_playback.py http://127.0.0.1:8090 "$fixtures/film/T/Test Film (2020).mkv"
 
           archive="mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz"
           mkdir -p dist/package/examples

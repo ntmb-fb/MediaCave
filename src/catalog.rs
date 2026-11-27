@@ -57,12 +57,14 @@ pub struct Movie {
     pub cast: Vec<String>,
 }
 
+#[derive(Clone, Deserialize)]
 pub struct MovieFiles {
     pub video: PathBuf,
     pub poster: Option<PathBuf>,
     pub subtitles: BTreeMap<String, Subtitle>,
 }
 
+#[derive(Clone, Deserialize)]
 pub struct Subtitle {
     pub label: String,
     pub file: PathBuf,
@@ -280,6 +282,7 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
     db.execute_batch(
         "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS film_assets (id TEXT PRIMARY KEY, assets TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS playback (
              profile TEXT NOT NULL,
@@ -293,10 +296,11 @@ pub fn open_pilot(path: &Path, profile: &str, movies: &[Movie]) -> Result<Connec
     )?;
     let transaction = db.transaction()?;
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
+    transaction.execute("DELETE FROM film_assets", [])?;
     transaction.execute("DELETE FROM movies", [])?;
     for movie in movies {
         transaction.execute(
-            "INSERT INTO movies VALUES (?1, ?2)",
+            "INSERT INTO movies (id, metadata) VALUES (?1, ?2)",
             params![movie.id, serde_json::to_string(movie)?],
         )?;
     }

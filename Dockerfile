@@ -7,6 +7,7 @@ RUN cargo build --locked --release --target x86_64-unknown-linux-musl \
     && strip target/x86_64-unknown-linux-musl/release/bui-media-cave
 
 FROM alpine:3.23
+RUN apk add --no-cache ffmpeg python3
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/bui-media-cave /usr/local/bin/
 RUN mkdir /state && chown 10001:10001 /state
 USER 10001:10001
