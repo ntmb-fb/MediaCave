@@ -254,12 +254,6 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
             "icon": "movie",
             "data": format!("{}/msx/movies.json?player=vlc", app.base)
         }));
-    } else if has_lg_subtitles(&app)? {
-        menu.push(json!({
-            "label": "Movies with Subtitles",
-            "icon": "subtitles",
-            "data": format!("{}/msx/movies.json?player=html5x", app.base)
-        }));
     }
     if app.series.is_some() {
         menu.push(json!({"label":"TV Shows","icon":"live-tv","data":format!("{}/msx/shows.json?{params}",app.base)}));
@@ -272,15 +266,6 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
         }));
     }
     Ok(Json(json!({"headline": "BuiMediaCave", "menu": menu})))
-}
-
-fn has_lg_subtitles(app: &Pilot) -> ApiResult<bool> {
-    if app.library.movies.values().any(|m| !m.subtitles.is_empty()) {
-        return Ok(true);
-    }
-    let db = app.db.lock().expect("pilot database lock");
-    db.query_row("SELECT EXISTS(SELECT 1 FROM film_assets WHERE json_extract(assets, '$.series') IS NULL AND json_extract(assets, '$.subtitles') != '{}')", [], |row| row.get(0))
-        .map_err(internal)
 }
 
 async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiResult<Json<Value>> {

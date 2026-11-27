@@ -33,7 +33,7 @@ docker run -d --name mediacave --restart unless-stopped \
   --mount type=bind,src=/path/to/pilot-media,dst=/media,readonly \
   --mount type=bind,src=/path/to/pilot.json,dst=/config/pilot.json,readonly \
   --mount type=volume,src=mediacave-state,dst=/state \
-  "$DOCKERHUB_NAME/mediacave:0.3.1" serve \
+  "$DOCKERHUB_NAME/mediacave:0.3.2" serve \
   --listen 0.0.0.0:8090 --base-url http://192.168.1.20:8090 \
   --media-dir /media --catalog /config/pilot.json --db /state/pilot.sqlite
 ```
@@ -66,7 +66,7 @@ Name sidecars like `Movie (2020).da.srt`, `Movie (2020).en.sdh.srt`, or `Movie (
 Use UTF-8 or UTF-16 with a byte order mark. Matching files in a `Subs` or `Subtitles` folder also work.
 The importer prefers a sidecar for each language and keeps separate forced and SDH choices when identified.
 FFmpeg reads one movie at a time to prepare missing text tracks. The first pass can take several hours.
-Movies with usable captions appear in **Movies with Subtitles** as the worker finishes them.
+As the worker prepares captions, they appear in the subtitle options during playback.
 Image subtitles, untagged subtitles, and languages absent from local sources need a matching text sidecar.
 Add a sidecar to the share for the next scan. The worker stores prepared subtitles beside the database in the state volume.
 
@@ -161,9 +161,8 @@ Use UTF-8 SRT or WebVTT files. MediaCave serves both as WebVTT.
 3. Enter the NAS address and port, such as `192.168.1.20:8090`.
    Leave the HTTPS lock off for the HTTP example.
 4. Play **Baseline** on each TV. Seek forward and check for picture and sound.
-5. On the LG, open **Movies with Subtitles → Two Tracks**. Check the Soundbar+ audio.
+5. On the LG, open **Movies → Two Tracks → Play**. Check the Soundbar+ audio.
    Press **OK**, open track options, choose **Subtitles**, and select **English**. The first caption starts at 0:03.
-   Use the updated sample catalog to make this menu available.
 6. Pause **Baseline** after 20 seconds. Return to the catalog and open it on the other TV.
    Confirm that it starts near the saved position.
    Repeat in the other direction.
@@ -184,7 +183,7 @@ Use VLC's audio and subtitle menus during playback.
 
 Press **Back** to return to Media Station X and save your position.
 To check shared resume, play **Two Tracks** in VLC and press **Back** at 0:20.
-Open it from **Movies with Subtitles** on the LG. It should resume near 0:20.
+Open it from **Movies** on the LG. It should resume near 0:20.
 Stop on the LG and check that the Shield resumes from the new position.
 
 The track menus use the original movie file. The LG subtitle player and VLC handoff load their scripts from Media Station X.

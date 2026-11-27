@@ -28,6 +28,11 @@ def play(player):
     return json.loads(raw)["response"]["data"]
 
 
+lg_menu = json.loads(request("/msx/menu.json?platform=webos")[1])["menu"]
+assert [item["label"] for item in lg_menu] == ["Movies", "Photos"]
+lg_movies = json.loads(request(lg_menu[0]["data"].removeprefix(base))[1])["items"]
+assert {"Baseline", "Two Tracks"} <= {item["title"] for item in lg_movies}
+
 for platform in ("android", "firetv"):
     menu = json.loads(request("/msx/menu.json?platform=" + platform)[1])["menu"]
     assert [item["label"] for item in menu] == ["Movies", "Movies in VLC", "Photos"]
