@@ -22,6 +22,7 @@ for lang in da vi es; do
 done
 docker run -d --name mediacave-smoke \
   -p 127.0.0.1:8090:8090 \
+  -e PGID=10001 -e MEDIACAVE_BASE_URL=http://127.0.0.1:8090 \
   --mount "type=bind,src=$fixtures/media,dst=/media,readonly" \
   --mount "type=bind,src=$PWD/examples/pilot.json,dst=/config/pilot.json,readonly" \
   --mount "type=bind,src=$fixtures/film,dst=/film,readonly" -e MEDIACAVE_FILM_DIR=/film \
@@ -48,20 +49,22 @@ sudo chgrp 65542 "$fixtures/photo"
 chmod 750 "$fixtures/photo"
 docker run -d --name mediacave-standalone --volumes-from mediacave-smoke \
   -p 127.0.0.1:18090:8090 \
-  -e PGID=65542 -e MEDIACAVE_BASE_URL=http://localhost:18090 \
   -v "$fixtures/photo:/photo:ro" -v "$fixtures/serie:/serie:ro" mediacave-release
-base=http://localhost:18090
-curl -4fsS --retry 10 --retry-all-errors --retry-delay 1 "$base/settings" -o /dev/null
+base=http://192.168.8.26:8090
+nas_curl() {
+  curl --noproxy '*' --connect-to '192.168.8.26:8090:127.0.0.1:18090' -fsS "$@"
+}
+nas_curl --retry 10 --retry-all-errors --retry-delay 1 "$base/settings" -o /dev/null
 docker exec mediacave-standalone awk '
   /^Uid:/ { if ($2 != 10001 || $3 != 10001) exit 1 }
   /^Gid:/ { if ($2 != 65542 || $3 != 65542) exit 1 }
   /^CapEff:/ { if ($2 !~ /^0+$/) exit 1 }
 ' /proc/1/status
-curl -4fsS -H 'Content-Type: application/json' -d '{"source":"photo"}' \
+nas_curl -H 'Content-Type: application/json' -d '{"source":"photo"}' \
   "$base/settings/api/browse_library_folders" | jq -e '.folders | any(.name == "Album")'
-curl -4fsS -H 'Content-Type: application/json' -d '{}' \
+nas_curl -H 'Content-Type: application/json' -d '{}' \
   "$base/settings/api/get_library_settings" | jq -e '.sources | any(.source == "series" and .mount == "/serie")'
-curl -4fsS "$base/msx/movies.json?all=true" | jq -e \
+nas_curl "$base/msx/movies.json?all=true" | jq -e \
   '.items | any(.title == "Test Film" and .titleFooter == "Resume at 0:32")'
 docker run --rm --user 10001:10001 mediacave-release --version
 if docker run --rm -e PGID=0 mediacave-release --version; then

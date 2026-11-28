@@ -15,7 +15,7 @@ if [ "$(id -u)" != 0 ]; then
     if [ -n "${PGID:-}" ]; then
         case " $(id -G) " in
             *" $gid "*) ;;
-            *) echo 'The Docker user override must include the configured PGID.' >&2; exit 1 ;;
+            *) echo 'Using the groups from the explicit Docker user override.' >&2 ;;
         esac
     fi
     exec "$app" "$@"

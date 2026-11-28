@@ -25,17 +25,17 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.3`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.4`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
-4. In **Environment**, set `MEDIACAVE_BASE_URL` to the address your TVs use, such as `http://192.168.8.26:8090`.
-5. If your shares use a DSM reader group, set `PGID` to that group's numeric ID.
+4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
+5. Keep the default `PGID` of `65542`. For another reader group, enter its numeric ID in **Environment**.
 6. Mount your media folders read-only. Use the paths in the table below.
 7. Mount your existing Docker volume read/write at `/state`. It contains your settings, catalog, and resume database.
 8. Stop the previous container before starting its replacement. Open the base URL followed by `/settings`.
 
 The container launcher sets the service identity before it starts MediaCave.
-The service runs as UID `10001` and uses `PGID` as its primary group. The default group is `10001`.
+The service runs as UID `10001` and uses `PGID` as its primary group. The image sets the primary group to `65542` by default.
 The launcher preserves the state volume group and supplementary groups supplied by Docker.
 If you set a non-root Docker user explicitly, Docker manages its groups. Include the reader group in that user's groups.
 An explicit `--base-url` takes precedence over `MEDIACAVE_BASE_URL`.
