@@ -186,6 +186,7 @@ struct Imported {
     stamp: String,
     metadata: String,
     assets: String,
+    added_at: i64,
 }
 struct Scan<'a> {
     batch: Vec<Imported>,
@@ -209,6 +210,12 @@ impl Scan<'_> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for row in self.batch.drain(..) {
+            if !self.series {
+                tx.execute(
+                    "INSERT OR IGNORE INTO movie_added(id,added_at) VALUES(?,?)",
+                    params![row.id, row.added_at],
+                )?;
+            }
             tx.execute(&format!("INSERT INTO {table}(path,id,stamp) VALUES(?,?,?) ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,tracks=NULL,retry=0 WHERE stamp!=excluded.stamp"),params![row.path,row.id,row.stamp])?;
             tx.execute("INSERT INTO movies(id,metadata) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata WHERE metadata!=excluded.metadata",params![row.id,row.metadata])?;
             tx.execute("INSERT INTO film_assets(id,assets) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET assets=excluded.assets WHERE assets!=excluded.assets",params![row.id,row.assets])?;
@@ -313,6 +320,11 @@ impl Scan<'_> {
                 .optional()?;
             let mut tracks = None;
             let mut retry = 0.;
+            let added_at = if prior.is_some() {
+                m.mtime()
+            } else {
+                now() as i64
+            };
             let id = if let Some((id, old, data, after)) = prior {
                 if old == stamp {
                     retry = after;
@@ -363,6 +375,7 @@ impl Scan<'_> {
                 stamp: stamp.clone(),
                 metadata: details.to_string(),
                 assets: assets.to_string(),
+                added_at,
             });
             if self.batch.len() >= 64 {
                 self.flush()?;

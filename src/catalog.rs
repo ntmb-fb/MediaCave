@@ -293,6 +293,7 @@ pub fn open_pilot(
     path: &Path,
     profile: &str,
     movies: &[Movie],
+    library: &Library,
     film: bool,
     series: bool,
 ) -> Result<Connection> {
@@ -305,6 +306,7 @@ pub fn open_pilot(
     db.execute_batch(
         "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS movie_added (id TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS shows (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, poster TEXT);
          CREATE TABLE IF NOT EXISTS film_assets (id TEXT PRIMARY KEY, assets TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS folder_settings (source TEXT PRIMARY KEY, revision INTEGER NOT NULL, policy TEXT NOT NULL);
@@ -325,6 +327,21 @@ pub fn open_pilot(
     )?;
     let transaction = db.transaction()?;
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
+    for (id, files) in &library.movies {
+        let needs_date: bool = transaction.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM movie_added WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if needs_date {
+            let modified = std::os::unix::fs::MetadataExt::mtime(&fs::metadata(&files.video)?);
+            transaction.execute(
+                "INSERT INTO movie_added(id,added_at) SELECT ?1,
+                 CASE WHEN EXISTS(SELECT 1 FROM movies WHERE id=?1) THEN ?2 ELSE unixepoch() END",
+                params![id, modified],
+            )?;
+        }
+    }
     transaction.execute("DELETE FROM film_assets WHERE CASE WHEN json_extract(assets,'$.series') THEN NOT ?2 ELSE NOT ?1 END",params![film,series])?;
     transaction.execute("DELETE FROM movies WHERE NOT EXISTS(SELECT 1 FROM film_assets WHERE film_assets.id=movies.id)",[])?;
     if !series {

@@ -2,6 +2,7 @@
 
 import json
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 if server.poll() is not None or attempt == 99:
                     raise
                 time.sleep(0.1)
+        with sqlite3.connect(root / "db") as db:
+            recorded = dict(db.execute("SELECT id, added_at FROM movie_added"))
+            assert set(recorded) == {movie["id"] for movie in movies}
+            for i, movie in enumerate(movies):
+                movie["added_at"] = 1700000000 + i % 9
+            db.executemany("UPDATE movie_added SET added_at=? WHERE id=?", [
+                (m["added_at"], m["id"]) for m in movies
+            ])
         for label in ("Movies", "Movies in VLC"):
             listing = get(next(item["data"] for item in menu if item["label"] == label))
             assert "1726" in listing["headline"] and len(listing["items"]) < 672
@@ -77,12 +86,15 @@ with tempfile.TemporaryDirectory() as tmp:
                 expected = movies
                 if order == "Title Z–A":
                     expected = list(reversed(movies))
+                elif order in ("Recently added", "First added"):
+                    sign = -1 if order == "Recently added" else 1
+                    expected = sorted(movies, key=lambda m: sign * m["added_at"])
                 elif order in ("Newest first", "Oldest first"):
                     sign = -1 if order == "Newest first" else 1
                     expected = sorted(movies, key=lambda m: ("year" not in m, sign * m.get("year", 0)))
                 assert sorted_titles == [m["title"] for m in expected], order
             assert {item["title"] for item in choices} == {
-                "Title A–Z", "Title Z–A", "Newest first", "Oldest first",
+                "Title A–Z", "Title Z–A", "Newest first", "Oldest first", "Recently added", "First added",
             }
         assert get(base + "/msx/movies.json?player=html5x")["items"] == []
     finally:

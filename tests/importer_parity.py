@@ -142,6 +142,8 @@ with tempfile.TemporaryDirectory() as tmp:
     movie.parent.mkdir(parents=True)
     source = media / "two-tracks.mkv"
     shutil.copyfile(source, movie)
+    old_file_time = 1600000000
+    os.utime(movie, (old_file_time, old_file_time))
     poster = next((media / "Album").glob("*.jpg"))
     shutil.copyfile(poster, movie.parent / "poster.jpg")
     (movie.parent / "movie.nfo").write_text(
@@ -203,7 +205,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert actual == expected, {
                 k: (v, actual.get(k)) for k, v in expected.items() if v != actual.get(k)
             }
+            imported_id = rows[str(movie.relative_to(films))][0]
+            def added_date():
+                with sqlite3.connect(path) as con:
+                    row = con.execute("SELECT added_at FROM movie_added WHERE id=?", (imported_id,)).fetchone()
+                    return row and row[0]
+            wait(added_date)
+            if path != db:
+                assert added_date() > old_file_time
             if path == db:
+                assert added_date() == old_file_time
                 assert rows == legacy_rows
                 with sqlite3.connect(db) as con:
                     assert con.execute(

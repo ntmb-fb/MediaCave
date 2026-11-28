@@ -79,6 +79,8 @@ enum MovieSort {
     Reverse,
     Newest,
     Oldest,
+    Recent,
+    First,
 }
 
 impl MovieSort {
@@ -88,14 +90,21 @@ impl MovieSort {
             Self::Reverse => ("reverse", "Title Z–A"),
             Self::Newest => ("newest", "Newest first"),
             Self::Oldest => ("oldest", "Oldest first"),
+            Self::Recent => ("recent", "Recently added"),
+            Self::First => ("first", "First added"),
         }
     }
 
-    fn range_label(self, movie: &catalog::Movie) -> String {
+    fn range_label(self, movie: &catalog::Movie, added: Option<&(i64, String)>) -> String {
         match self {
             Self::Newest | Self::Oldest => movie.year.map_or_else(
                 || format!("Year unknown · {}", movie.title),
                 |year| format!("{year} · {}", movie.title),
+            ),
+            Self::Recent | Self::First => format!(
+                "{} · {}",
+                added.map_or("Date unknown", |a| a.1.as_str()),
+                movie.title
             ),
             _ => movie.title.clone(),
         }
@@ -199,7 +208,14 @@ pub async fn serve(
                 .is_dir()
                 .then(|| PathBuf::from("/serie"))
         });
-    let db = catalog::open_pilot(db_path, &profile, &movies, film.is_some(), series.is_some())?;
+    let db = catalog::open_pilot(
+        db_path,
+        &profile,
+        &movies,
+        &library,
+        film.is_some(),
+        series.is_some(),
+    )?;
     crate::connections::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
@@ -417,6 +433,8 @@ async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> J
         MovieSort::Reverse,
         MovieSort::Newest,
         MovieSort::Oldest,
+        MovieSort::Recent,
+        MovieSort::First,
     ]
     .into_iter()
     .map(|sort| {
@@ -468,8 +486,27 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                     || display.get(&entry.movie.id).is_some_and(|d| d.1)
             })
             .collect();
+        let added = if matches!(query.sort, MovieSort::Recent | MovieSort::First) {
+            let mut stmt = db
+                .prepare("SELECT id, added_at, date(added_at,'unixepoch') FROM movie_added")
+                .map_err(internal)?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, i64>(1)?, r.get::<_, String>(2)?),
+                ))
+            })
+            .map_err(internal)?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()
+            .map_err(internal)?
+        } else {
+            BTreeMap::new()
+        };
         drop(db);
+        let added_time = |entry: &catalog::CatalogEntry| added.get(&entry.movie.id).map(|a| a.0);
         match query.sort {
+            MovieSort::Recent => movies.sort_by_key(|e| std::cmp::Reverse(added_time(e))),
+            MovieSort::First => movies.sort_by_key(|e| (added_time(e).is_none(), added_time(e))),
             MovieSort::Title => {}
             MovieSort::Reverse => movies.reverse(),
             MovieSort::Newest => movies.sort_by_key(|e| std::cmp::Reverse(e.movie.year)),
@@ -495,10 +532,12 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             visible = &movies[start..end];
             title = format!("Movies {}–{end} of {total}", start + 1);
         } else if total > RANGE_SIZE {
+            let range_label =
+                |movie: &catalog::Movie| query.sort.range_label(movie, added.get(&movie.id));
             let mut groups: Vec<_> = movies.chunks(RANGE_SIZE).enumerate().map(|(index, chunk)| {
                 let start = index * RANGE_SIZE;
                 json!({
-                    "title": format!("{} – {}", query.sort.range_label(&chunk[0].movie), query.sort.range_label(&chunk[chunk.len()-1].movie)),
+                    "title": format!("{} – {}", range_label(&chunk[0].movie), range_label(&chunk[chunk.len()-1].movie)),
                     "titleFooter": format!("Movies {}–{} of {total}", start + 1, start + chunk.len()),
                     "icon": "folder",
                     "action": format!("content:{}&range={index}", query.movie_list_url(&app.base, query.sort))
@@ -515,6 +554,9 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                 "titleFooter": footer,
                 "action": format!("content:{}/msx/details/{}?player={}", app.base, movie.id, query.navigation()),
             });
+            if let Some((_, date)) = added.get(&movie.id) {
+                item["titleHeader"] = json!(format!("Added {date}"));
+            }
             if let Some(poster) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
                 item["image"] = json!(asset_url(&app, "poster", &movie.id, poster));
             } else {
