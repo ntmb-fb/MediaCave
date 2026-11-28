@@ -79,7 +79,7 @@ RUN apk add --no-cache python3 nodejs
 USER 10001:10001
 EOF
 git show 77a8cbc7ee9c084314302a555852b208f409d2d1:src/import_films.py > "$fixtures/legacy-import.py"
-for suite in library_import importer_parity; do
+for suite in library_import importer_parity movie_browsing; do
   docker run --rm --entrypoint python3 \
     -e MEDIACAVE_TEST_REFERENCE=/tmp/legacy-import.py \
     --mount "type=bind,src=$fixtures/legacy-import.py,dst=/tmp/legacy-import.py,readonly" \

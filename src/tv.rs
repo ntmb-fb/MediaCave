@@ -80,6 +80,7 @@ pub(crate) struct PlayerQuery {
     pub(crate) shield: bool,
     #[serde(default)]
     all: bool,
+    range: Option<usize>,
 }
 
 impl PlayerQuery {
@@ -396,11 +397,41 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                 (files.poster.clone(), !files.subtitles.is_empty()),
             );
         }
-        let items: Vec<_> = entries
-        .into_iter()
-        .filter(|entry| query.all || query.player != Player::Html5x || display.get(&entry.movie.id).is_some_and(|d| d.1))
-        .map(|entry| {
-            let movie = entry.movie;
+        const RANGE_SIZE: usize = 120;
+        let movies: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| {
+                query.all
+                    || query.player != Player::Html5x
+                    || display.get(&entry.movie.id).is_some_and(|d| d.1)
+            })
+            .collect();
+        drop(db);
+        let total = movies.len();
+        let mut title = "Movies".to_owned();
+        let mut visible = movies.as_slice();
+        if let Some(index) = query.range {
+            let start = index.checked_mul(RANGE_SIZE).ok_or(StatusCode::NOT_FOUND)?;
+            if start >= total {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            let end = start.saturating_add(RANGE_SIZE).min(total);
+            visible = &movies[start..end];
+            title = format!("Movies {}–{end} of {total}", start + 1);
+        } else if total > RANGE_SIZE {
+            let groups = movies.chunks(RANGE_SIZE).enumerate().map(|(index, chunk)| {
+                let start = index * RANGE_SIZE;
+                json!({
+                    "title": format!("{} – {}", chunk[0].movie.title, chunk[chunk.len()-1].movie.title),
+                    "titleFooter": format!("Movies {}–{} of {total}", start + 1, start + chunk.len()),
+                    "icon": "folder",
+                    "action": format!("content:{}/msx/movies.json?player={}&all={}&range={index}", app.base, query.navigation(), query.all)
+                })
+            }).collect();
+            return Ok(Json(page(&format!("Movies ({total})"), groups)));
+        }
+        let items = visible.iter().map(|entry| {
+            let movie = &entry.movie;
             let footer = playback_footer(entry.playback.position_seconds, entry.playback.watched, movie.year);
             let mut item = json!({
                 "title": movie.title,
@@ -409,11 +440,12 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             });
             if let Some(poster) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
                 item["image"] = json!(asset_url(&app, "poster", &movie.id, poster));
+            } else {
+                item["icon"] = json!("movie");
             }
             item
-        })
-        .collect();
-        Ok(Json(page("Movies", items)))
+        }).collect();
+        Ok(Json(page(&title, items)))
     })
 }
 
