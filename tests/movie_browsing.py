@@ -49,7 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
             titles = []
             for group in listing["items"]:
                 url = group["action"].removeprefix("content:")
-                items = get(url)["items"]
+                group_page = get(url)
+                assert group_page["template"]["layout"] == "0,0,3,6"
+                assert group_page["template"]["imageFiller"] == "fit"
+                items = group_page["items"]
                 assert 0 < len(items) < 672
                 titles.extend(item["title"] for item in items)
                 assert all("image" in item for item in items)

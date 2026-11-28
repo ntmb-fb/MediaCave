@@ -445,7 +445,10 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             }
             item
         }).collect();
-        Ok(Json(page(&title, items)))
+        let mut posters = page(&title, items);
+        posters["template"]["layout"] = json!("0,0,3,6");
+        posters["template"]["imageFiller"] = json!("fit");
+        Ok(Json(posters))
     })
 }
 
