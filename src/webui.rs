@@ -1,0 +1,892 @@
+use crate::{
+    assistant, catalog, mcp, personal, series, subtitles_fetch,
+    tv::{ApiResult, App, Pilot, asset_url, internal, is_episode, movie_files},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::Html,
+    routing::{get, post},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+};
+
+pub(crate) fn routes() -> Router<Arc<Pilot>> {
+    Router::new()
+        .route("/tv", get(index))
+        .route("/tv/", get(index))
+        .route("/tv/api/bootstrap", get(bootstrap))
+        .route("/tv/api/movies", get(movies))
+        .route("/tv/api/shows", get(shows))
+        .route("/tv/api/shows/{id}", get(show_details))
+        .route("/tv/api/details/{id}", get(details))
+        .route("/tv/api/progress/{id}", post(progress))
+        .route("/tv/api/watched/{kind}/{id}", post(watched))
+        .route("/tv/api/fetch-subtitles/{id}", post(fetch_subtitles))
+        .route("/tv/api/ask", post(ask))
+        .route("/tv/api/photos", get(photos))
+        .route("/tv/api/home-videos", get(home_videos))
+        .route("/tv/api/folders/{id}", get(folder))
+        .route("/tv/api/albums/{id}", get(album))
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("tv/index.html"))
+}
+
+struct MediaCard {
+    movie: catalog::Movie,
+    position: f64,
+    duration: Option<f64>,
+    watched: bool,
+    poster: Option<String>,
+    backdrop: Option<String>,
+    added_at: i64,
+    series: Option<Value>,
+    has_subtitles: bool,
+}
+
+impl MediaCard {
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.movie.id,
+            "title": self.movie.title,
+            "year": self.movie.year,
+            "runtime_minutes": self.movie.runtime_minutes,
+            "overview": self.movie.overview,
+            "genres": self.movie.genres,
+            "poster": self.poster,
+            "backdrop": self.backdrop,
+            "position": self.position,
+            "duration": self.duration,
+            "watched": self.watched,
+            "added_at": self.added_at,
+            "series": self.series,
+            "has_subtitles": self.has_subtitles,
+        })
+    }
+}
+
+fn load_cards(
+    app: &Pilot,
+    db: &Connection,
+    filter_sql: &str,
+    order_sql: &str,
+) -> ApiResult<Vec<MediaCard>> {
+    let sql = format!(
+        "SELECT m.metadata, coalesce(p.position,0), p.duration, coalesce(p.watched,0),
+                coalesce(f.assets->>'poster', CASE WHEN f.assets->>'tmdb_poster' IS NOT NULL THEN 'primary.jpg' END),
+                coalesce(f.assets->>'backdrop', CASE WHEN f.assets->>'tmdb_backdrop' IS NOT NULL THEN 'backdrop.jpg' END),
+                s.id, s.poster IS NOT NULL, coalesce(a.added_at, 0),
+                coalesce(json_extract(f.assets, '$.subtitles') != '{{}}', 0) OR EXISTS(SELECT 1 FROM fetched_subtitles fs WHERE fs.movie_id=m.id)
+         FROM movies m
+         LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
+         LEFT JOIN movie_added a ON a.id=m.id
+         LEFT JOIN film_assets f ON f.id=m.id
+         LEFT JOIN shows s ON s.id=m.metadata->>'$.series.show_id'
+         WHERE {filter_sql}
+         ORDER BY {order_sql}"
+    );
+    let mut stmt = db.prepare(&sql).map_err(internal)?;
+    let rows = stmt
+        .query_map([&app.profile], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, Option<f64>>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, bool>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, bool>(9)?,
+            ))
+        })
+        .map_err(internal)?;
+    let mut cards = Vec::new();
+    for row in rows {
+        let (
+            raw_meta,
+            position,
+            duration,
+            watched,
+            imported_poster,
+            imported_backdrop,
+            show_id,
+            has_show_poster,
+            added_at,
+            imported_subs,
+        ) = row.map_err(internal)?;
+        let raw_val: Value = serde_json::from_str(&raw_meta).map_err(internal)?;
+        let series_info = raw_val.get("series").filter(|v| !v.is_null()).cloned();
+        let movie: catalog::Movie = serde_json::from_value(raw_val).map_err(internal)?;
+        let pilot = app.library.movies.get(&movie.id);
+        let backdrop = pilot
+            .and_then(|files| files.backdrop.as_deref())
+            .or_else(|| imported_backdrop.as_deref().map(std::path::Path::new))
+            .map(|path| asset_url(app, "backdrop", &movie.id, path));
+        let poster = pilot
+            .and_then(|files| files.poster.as_deref())
+            .or_else(|| imported_poster.as_deref().map(std::path::Path::new))
+            .map(|path| asset_url(app, "poster", &movie.id, path))
+            .or_else(|| {
+                show_id
+                    .filter(|_| has_show_poster)
+                    .map(|sid| format!("{}/media/show-poster/{sid}", app.base))
+            })
+            .or_else(|| backdrop.clone());
+        let has_subtitles = pilot.map_or(imported_subs, |f| !f.subtitles.is_empty());
+        cards.push(MediaCard {
+            movie,
+            position,
+            duration,
+            watched,
+            poster,
+            backdrop,
+            added_at,
+            series: series_info,
+            has_subtitles,
+        });
+    }
+    Ok(cards)
+}
+
+async fn bootstrap(State(app): App) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let ai_status = assistant::status(&db).map_err(internal)?;
+        let continuing = load_cards(
+            &app,
+            &db,
+            "p.position >= 1 AND coalesce(p.watched,0)=0",
+            "p.last_played DESC, m.metadata->>'title' COLLATE NOCASE, m.id LIMIT 12",
+        )?;
+        let recent = load_cards(
+            &app,
+            &db,
+            "m.metadata->>'series' IS NULL",
+            "a.added_at DESC, m.metadata->>'title' COLLATE NOCASE, m.id LIMIT 18",
+        )?;
+        let all_movies = load_cards(
+            &app,
+            &db,
+            "m.metadata->>'series' IS NULL",
+            "a.added_at DESC, m.metadata->>'title' COLLATE NOCASE, m.id",
+        )?;
+        let has_shows: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM movies WHERE json_extract(metadata,'$.series') IS NOT NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+
+        let mut by_genre: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for card in &all_movies {
+            for genre in &card.movie.genres {
+                let list = by_genre.entry(genre.clone()).or_default();
+                if list.len() < 12 {
+                    list.push(card.to_json());
+                }
+            }
+        }
+        let mut genre_entries: Vec<(String, Vec<Value>)> = by_genre
+            .into_iter()
+            .filter(|(_, items)| items.len() >= 2)
+            .collect();
+        genre_entries.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        let genre_shelves: Vec<Value> = genre_entries
+            .into_iter()
+            .take(4)
+            .map(|(genre, items)| json!({ "title": genre, "items": items }))
+            .collect();
+
+        let featured = continuing
+            .first()
+            .or_else(|| recent.first())
+            .map(MediaCard::to_json);
+
+        Ok(Json(json!({
+            "base": app.base,
+            "version": env!("CARGO_PKG_VERSION"),
+            "ai_enabled": ai_status["has_key"],
+            "ai_provider": ai_status["provider"],
+            "sections": {
+                "shows": has_shows,
+                "photos": !app.library.albums.is_empty() || app.personal.contains_key("photo"),
+                "home_videos": app.personal.contains_key("home") || app.personal.contains_key("misc"),
+            },
+            "featured": featured,
+            "continuing": continuing.iter().map(MediaCard::to_json).collect::<Vec<_>>(),
+            "recent": recent.iter().map(MediaCard::to_json).collect::<Vec<_>>(),
+            "genre_shelves": genre_shelves,
+        })))
+    })
+}
+
+#[derive(Default, Deserialize)]
+struct MoviesQuery {
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    q: String,
+}
+
+async fn movies(State(app): App, Query(query): Query<MoviesQuery>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let mut cards = load_cards(
+            &app,
+            &db,
+            "m.metadata->>'series' IS NULL",
+            "m.metadata->>'title' COLLATE NOCASE, m.id",
+        )?;
+        match query.sort.as_str() {
+            "reverse" => cards.reverse(),
+            "newest" => cards.sort_by_key(|c| std::cmp::Reverse(c.movie.year)),
+            "oldest" => cards.sort_by_key(|c| (c.movie.year.is_none(), c.movie.year)),
+            "recent" => cards.sort_by_key(|c| std::cmp::Reverse(c.added_at)),
+            "first" => cards.sort_by_key(|c| c.added_at),
+            _ => {}
+        }
+        let needle = query.q.trim().to_ascii_lowercase();
+        if !needle.is_empty() {
+            cards.retain(|c| {
+                c.movie.title.to_ascii_lowercase().contains(&needle)
+                    || c.movie
+                        .genres
+                        .iter()
+                        .any(|g| g.to_ascii_lowercase().contains(&needle))
+            });
+        }
+        Ok(Json(json!({
+            "items": cards.iter().map(MediaCard::to_json).collect::<Vec<_>>()
+        })))
+    })
+}
+
+async fn shows(State(app): App) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let mut stmt = db
+            .prepare(
+                "SELECT s.id, s.metadata, s.poster IS NOT NULL,
+                        count(m.id),
+                        coalesce(sum(coalesce(p.watched,0)),0),
+                        count(DISTINCT json_extract(m.metadata,'$.series.season'))
+                 FROM shows s
+                 JOIN movies m ON json_extract(m.metadata,'$.series.show_id')=s.id
+                 LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
+                 GROUP BY s.id
+                 ORDER BY coalesce(json_extract(s.metadata,'$.title'), s.id) COLLATE NOCASE",
+            )
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map([&app.profile], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(internal)?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (id, meta_raw, has_poster, episode_count, watched_count, season_count) =
+                row.map_err(internal)?;
+            let meta: catalog::Movie = serde_json::from_str(&meta_raw).map_err(internal)?;
+            items.push(json!({
+                "id": id,
+                "title": meta.title,
+                "year": meta.year,
+                "overview": meta.overview,
+                "genres": meta.genres,
+                "poster": has_poster.then(|| format!("{}/media/show-poster/{id}", app.base)),
+                "episode_count": episode_count,
+                "watched_count": watched_count,
+                "season_count": season_count,
+            }));
+        }
+        Ok(Json(json!({ "items": items })))
+    })
+}
+
+async fn show_details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let (meta_raw, has_poster): (String, bool) = db
+            .query_row(
+                "SELECT metadata, poster IS NOT NULL FROM shows WHERE id=?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let meta: catalog::Movie = serde_json::from_str(&meta_raw).map_err(internal)?;
+        let mut stmt = db
+            .prepare(
+                "SELECT m.id, json_extract(m.metadata,'$.series.season'), json_extract(m.metadata,'$.series.episode'),
+                        json_extract(m.metadata,'$.title'), coalesce(p.position,0), p.duration, coalesce(p.watched,0),
+                        json_extract(f.assets,'$.subtitles') != '{}'
+                 FROM movies m
+                 JOIN film_assets f USING(id)
+                 LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
+                 WHERE json_extract(m.metadata,'$.series.show_id')=?2
+                 ORDER BY 2, 3, m.id",
+            )
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map((&app.profile, &id), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, Option<f64>>(5)?,
+                    r.get::<_, bool>(6)?,
+                    r.get::<_, bool>(7)?,
+                ))
+            })
+            .map_err(internal)?;
+        let mut seasons: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
+        for row in rows {
+            let (ep_id, season, episode, title, position, duration, watched, has_subtitles) =
+                row.map_err(internal)?;
+            seasons.entry(season).or_default().push(json!({
+                "id": ep_id,
+                "season": season,
+                "episode": episode,
+                "title": title,
+                "position": position,
+                "duration": duration,
+                "watched": watched,
+                "has_subtitles": has_subtitles,
+            }));
+        }
+        let seasons_json: Vec<Value> = seasons
+            .into_iter()
+            .map(|(season, episodes)| json!({ "season": season, "episodes": episodes }))
+            .collect();
+        Ok(Json(json!({
+            "id": id,
+            "title": meta.title,
+            "year": meta.year,
+            "overview": meta.overview,
+            "genres": meta.genres,
+            "poster": has_poster.then(|| format!("{}/media/show-poster/{id}", app.base)),
+            "seasons": seasons_json,
+        })))
+    })
+}
+
+fn build_subtitles_list(app: &Pilot, files: &catalog::MovieFiles, id: &str) -> Vec<Value> {
+    files
+        .subtitles
+        .iter()
+        .map(|(lang, track)| {
+            let shield_path = if files.series {
+                app.shield_series
+                    .as_ref()
+                    .and_then(|mount| files.sidecars.get(lang).map(|sc| mount.join(&sc.file)))
+                    .map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            json!({
+                "lang": lang,
+                "label": track.label,
+                "url": format!("{}/media/subtitle/{id}/{lang}.vtt", app.base),
+                "shield_path": shield_path,
+            })
+        })
+        .collect()
+}
+
+async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let files = movie_files(&app, &id)?;
+        let db = app.database();
+        let entry = catalog::entries(&db, &app.profile, Some(&id))
+            .map_err(internal)?
+            .pop()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let series_info: Option<Value> = db
+            .query_row(
+                "SELECT json_extract(metadata, '$.series') FROM movies WHERE id=?1",
+                [&id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(internal)?
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let next_episode = if let Some(next_id) = series::next(&db, &id)? {
+            db.query_row(
+                "SELECT json_extract(metadata,'$.title'),
+                        json_extract(metadata,'$.series.season'),
+                        json_extract(metadata,'$.series.episode')
+                 FROM movies WHERE id=?1",
+                [&next_id],
+                |r| {
+                    Ok(json!({
+                        "id": next_id,
+                        "title": r.get::<_, String>(0)?,
+                        "season": r.get::<_, u32>(1)?,
+                        "episode": r.get::<_, u32>(2)?,
+                    }))
+                },
+            )
+            .optional()
+            .map_err(internal)?
+        } else {
+            None
+        };
+        drop(db);
+
+        let poster_url = files
+            .poster
+            .as_ref()
+            .map(|p| asset_url(&app, "poster", &id, p));
+        let backdrop_url = files
+            .backdrop
+            .as_ref()
+            .map(|p| asset_url(&app, "backdrop", &id, p));
+        let video_url = asset_url(&app, "movie", &id, &files.video);
+        let file_name = files
+            .video
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let ext = catalog::extension(&files.video);
+        let container = match ext.as_str() {
+            "mkv" => "Matroska / WebM",
+            "mp4" | "m4v" => "MP4 / QuickTime",
+            "webm" => "WebM",
+            other => other,
+        };
+        let file_size_bytes = std::fs::metadata(&files.video).ok().map(|m| m.len());
+        let subtitles = build_subtitles_list(&app, &files, &id);
+
+        Ok(Json(json!({
+            "id": entry.movie.id,
+            "title": entry.movie.title,
+            "year": entry.movie.year,
+            "runtime_minutes": entry.movie.runtime_minutes,
+            "overview": entry.movie.overview,
+            "director": entry.movie.director,
+            "genres": entry.movie.genres,
+            "cast": entry.movie.cast,
+            "series": series_info,
+            "next_episode": next_episode,
+            "poster": poster_url.or_else(|| backdrop_url.clone()),
+            "backdrop": backdrop_url,
+            "position": entry.playback.position_seconds,
+            "duration": entry.playback.duration_seconds,
+            "watched": entry.playback.watched,
+            "video_url": video_url,
+            "file_name": file_name,
+            "container": container,
+            "file_size_bytes": file_size_bytes,
+            "tmdb_id": files.tmdb_id,
+            "subtitles": subtitles,
+        })))
+    })
+}
+
+#[derive(Deserialize)]
+struct ProgressBody {
+    position: f64,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    ended: bool,
+}
+
+async fn progress(
+    State(app): App,
+    Path(id): Path<String>,
+    Json(body): Json<ProgressBody>,
+) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        if !body.position.is_finite() || body.position < 0.0 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let duration = body.duration.filter(|d| d.is_finite() && *d > 0.0);
+        let db = app.database();
+        let is_ep = is_episode(&db, &id)?;
+        let ended = body.ended || duration.is_some_and(|d| body.position >= d);
+        if is_ep && ended {
+            db.execute(
+                "INSERT INTO playback(profile,movie,position,duration,watched,last_played,session)
+                 VALUES(?1,?2,0,?3,1,cast(unixepoch('subsec') * 1000 AS INTEGER),'')
+                 ON CONFLICT(profile,movie) DO UPDATE SET position=0,duration=coalesce(excluded.duration,playback.duration),watched=1,last_played=excluded.last_played,session=''",
+                params![app.profile, id, duration],
+            )
+            .map_err(internal)?;
+            let next_id = series::next(&db, &id)?;
+            return Ok(Json(
+                json!({ "ok": true, "watched": true, "next_episode_id": next_id }),
+            ));
+        }
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM movies WHERE id=?1 UNION ALL SELECT 1 FROM personal WHERE id=?1 AND kind='clip')",
+                [&id],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if !exists {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        db.execute(
+            "INSERT INTO playback(profile,movie,session) VALUES(?1,?2,'webui')
+             ON CONFLICT(profile,movie) DO UPDATE SET session='webui'",
+            params![app.profile, id],
+        )
+        .map_err(internal)?;
+        let clamped = duration.map_or(body.position, |d| body.position.min(d));
+        catalog::save_playback(&db, &app.profile, &id, "webui", clamped, duration, ended)
+            .map_err(internal)?;
+        Ok(Json(
+            json!({ "ok": true, "watched": ended, "position": clamped }),
+        ))
+    })
+}
+
+#[derive(Deserialize)]
+struct WatchedBody {
+    watched: bool,
+    #[serde(default)]
+    season: Option<u32>,
+}
+
+async fn watched(
+    State(app): App,
+    Path((kind, id)): Path<(String, String)>,
+    Json(body): Json<WatchedBody>,
+) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        if !matches!(kind.as_str(), "video" | "show") || (kind == "video" && body.season.is_some())
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let db = app.database();
+        let changed = db
+            .execute(
+                "INSERT INTO playback(profile,movie,position,watched,session)
+                 SELECT ?1,id,0,?2,'' FROM movies
+                 WHERE (?3='video' AND id=?4) OR
+                       (?3='show' AND json_extract(metadata,'$.series.show_id')=?4
+                        AND (?5 IS NULL OR json_extract(metadata,'$.series.season')=?5))
+                 ON CONFLICT(profile,movie) DO UPDATE SET position=0,watched=excluded.watched,session=''",
+                params![app.profile, body.watched, kind, id, body.season],
+            )
+            .map_err(internal)?;
+        if changed == 0 {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(Json(json!({ "ok": true, "watched": body.watched })))
+    })
+}
+
+async fn fetch_subtitles(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let outcome = subtitles_fetch::fetch_core(&app, &id)?;
+        let files = movie_files(&app, &id)?;
+        let subtitles = build_subtitles_list(&app, &files, &id);
+        let (status, message, fetched) = match outcome {
+            subtitles_fetch::FetchOutcome::NoProviders => (
+                "no_providers",
+                "Add an OpenSubtitles or Subdl API key in Settings to fetch subtitles.".to_owned(),
+                vec![],
+            ),
+            subtitles_fetch::FetchOutcome::AlreadyComplete => (
+                "already_complete",
+                "Danish, Vietnamese, and English subtitles are already available.".to_owned(),
+                vec![],
+            ),
+            subtitles_fetch::FetchOutcome::Saved(list) => {
+                let labels: Vec<&str> = list.iter().map(|(_, l)| l.as_str()).collect();
+                let msg = format!("Fetched subtitles: {}", labels.join(", "));
+                ("saved", msg, list)
+            }
+            subtitles_fetch::FetchOutcome::NoneFound => (
+                "none_found",
+                "No Danish, Vietnamese, or English subtitles were found for this title.".to_owned(),
+                vec![],
+            ),
+        };
+        Ok(Json(json!({
+            "status": status,
+            "message": message,
+            "fetched": fetched,
+            "subtitles": subtitles,
+        })))
+    })
+}
+
+#[derive(Deserialize)]
+struct AskTurnBody {
+    question: String,
+    answer: String,
+}
+
+#[derive(Deserialize)]
+struct AskBody {
+    question: String,
+    #[serde(default)]
+    history: Vec<AskTurnBody>,
+}
+
+async fn ask(State(app): App, Json(body): Json<AskBody>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let question = body.question.trim();
+        if question.is_empty() || question.chars().count() > 300 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let history: Vec<assistant::Turn> = body
+            .history
+            .into_iter()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|t| assistant::Turn {
+                question: t.question,
+                answer: t.answer,
+            })
+            .collect();
+        let db = app.database();
+        let ai_client = assistant::client(&db).map_err(internal)?;
+        drop(db);
+
+        let (reply, movie_ids) = if let Some(client) = ai_client {
+            match client.answer(&app.db_path, &app.profile, &history, question) {
+                Ok(ans) => (ans.text, ans.movies),
+                Err(err) => {
+                    eprintln!("WebUI Ask AI: {err}");
+                    local_search_answer(&app, question)?
+                }
+            }
+        } else {
+            local_search_answer(&app, question)?
+        };
+
+        let mut movies = Vec::new();
+        if !movie_ids.is_empty() {
+            let db = app.database();
+            let mut art_stmt = db
+                .prepare(
+                    "SELECT coalesce(assets->>'poster', CASE WHEN assets->>'tmdb_poster' IS NOT NULL THEN 'primary.jpg' END),
+                            coalesce(assets->>'backdrop', CASE WHEN assets->>'tmdb_backdrop' IS NOT NULL THEN 'backdrop.jpg' END)
+                     FROM film_assets WHERE id=?1",
+                )
+                .map_err(internal)?;
+            let mut posters_map: HashMap<String, (Option<PathBuf>, Option<PathBuf>)> =
+                HashMap::new();
+            for mid in &movie_ids {
+                if let Some(files) = app.library.movies.get(mid) {
+                    posters_map.insert(mid.clone(), (files.poster.clone(), files.backdrop.clone()));
+                } else if let Ok((p, b)) = art_stmt.query_row([mid], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?.map(PathBuf::from),
+                        r.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                    ))
+                }) {
+                    posters_map.insert(mid.clone(), (p, b));
+                }
+            }
+            for mid in &movie_ids {
+                if let Some(entry) = catalog::entries(&db, &app.profile, Some(mid))
+                    .map_err(internal)?
+                    .pop()
+                {
+                    let (p, b) = posters_map.get(mid).cloned().unwrap_or((None, None));
+                    let backdrop = b
+                        .as_deref()
+                        .map(|path| asset_url(&app, "backdrop", mid, path));
+                    let poster = p
+                        .as_deref()
+                        .map(|path| asset_url(&app, "poster", mid, path))
+                        .or_else(|| backdrop.clone());
+                    movies.push(json!({
+                        "id": entry.movie.id,
+                        "title": entry.movie.title,
+                        "year": entry.movie.year,
+                        "overview": entry.movie.overview,
+                        "poster": poster,
+                        "backdrop": backdrop,
+                    }));
+                }
+            }
+        }
+        Ok(Json(json!({ "reply": reply, "movies": movies })))
+    })
+}
+
+fn local_search_answer(app: &Pilot, question: &str) -> ApiResult<(String, Vec<String>)> {
+    let db = app.database();
+    let result = mcp::call_tool(
+        &db,
+        &app.profile,
+        "search_movies",
+        json!({ "query": question }),
+    )
+    .map_err(internal)?;
+    let ids: Vec<String> = result["movies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .take(12)
+        .collect();
+    let reply = if ids.is_empty() {
+        format!("No titles matched \"{question}\".")
+    } else if ids.len() == 1 {
+        "Found 1 matching title in your library.".to_owned()
+    } else {
+        format!("Found {} matching titles in your library.", ids.len())
+    };
+    Ok((reply, ids))
+}
+
+async fn photos(State(app): App) -> ApiResult<Json<Value>> {
+    let mut items: Vec<Value> = app
+        .library
+        .albums
+        .iter()
+        .map(|(id, album)| {
+            json!({
+                "kind": "album",
+                "id": id,
+                "title": album.title,
+                "count": album.photos.len(),
+                "thumb": format!("{}/media/thumbnail/{id}/0.jpg", app.base),
+            })
+        })
+        .collect();
+    if app.personal.contains_key("photo") {
+        items.insert(
+            0,
+            json!({
+                "kind": "folder",
+                "id": "photo",
+                "title": personal::root_title("photo"),
+            }),
+        );
+    }
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn home_videos(State(app): App) -> ApiResult<Json<Value>> {
+    let items: Vec<Value> = ["home", "misc"]
+        .iter()
+        .filter(|id| app.personal.contains_key(**id))
+        .map(|id| {
+            json!({
+                "kind": "folder",
+                "id": id,
+                "title": personal::root_title(id),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Default, Deserialize)]
+struct FolderQuery {
+    #[serde(default)]
+    offset: u32,
+}
+
+async fn folder(
+    State(app): App,
+    Path(id): Path<String>,
+    Query(q): Query<FolderQuery>,
+) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let (_, title) = personal::folder_info(&app, &id)?;
+        let db = app.database();
+        let mut stmt = db
+            .prepare(
+                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration
+                 FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
+                 ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE, i.id LIMIT 121 OFFSET ?3",
+            )
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map(params![app.profile, id, q.offset], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, Option<f64>>(5)?,
+                ))
+            })
+            .map_err(internal)?;
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for (idx, row) in rows.enumerate() {
+            let (key, name, kind, position, watched, duration) = row.map_err(internal)?;
+            if idx == 120 {
+                has_more = true;
+                break;
+            }
+            items.push(json!({
+                "id": key,
+                "title": name,
+                "kind": kind,
+                "thumb": if kind == "folder" { None } else { Some(format!("{}/media/album-preview/{key}/thumb.jpg", app.base)) },
+                "view": if kind == "image" { Some(format!("{}/media/album-preview/{key}/view.jpg", app.base)) } else { None },
+                "position": position,
+                "watched": watched,
+                "duration": duration,
+            }));
+        }
+        Ok(Json(json!({
+            "id": id,
+            "title": title,
+            "has_more": has_more,
+            "next_offset": q.offset + 120,
+            "items": items,
+        })))
+    })
+}
+
+async fn album(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let album = app.library.albums.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let items: Vec<Value> = album
+        .photos
+        .iter()
+        .enumerate()
+        .map(|(index, photo)| {
+            json!({
+                "title": photo.title,
+                "thumb": format!("{}/media/thumbnail/{id}/{index}.jpg", app.base),
+                "image": asset_url(&app, "photo", &format!("{id}/{index}"), &photo.image),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "id": id,
+        "title": album.title,
+        "items": items,
+    })))
+}

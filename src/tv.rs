@@ -247,6 +247,7 @@ pub async fn serve(
     crate::connections::init(&db)?;
     crate::settings::init(&db)?;
     crate::assistant::init(&db)?;
+    crate::lg_devmode::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
         let ignore = library
@@ -259,6 +260,7 @@ pub async fn serve(
     let personal = crate::personal::roots();
     crate::importer::start_personal(&personal, db_path)?;
     crate::cache::start(db_path, &library)?;
+    crate::lg_devmode::start(db_path)?;
     let app = Arc::new(Pilot {
         personal,
         db_path: db_path.to_owned(),
@@ -364,6 +366,7 @@ pub async fn serve(
         .route("/media/backdrop/{file}", get(backdrop_file))
         .route("/media/photo/{album}/{file}", get(photo_file))
         .route("/media/thumbnail/{album}/{file}", get(thumbnail_file))
+        .merge(crate::webui::routes())
         .layer(cors)
         .merge(crate::settings::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))
@@ -404,7 +407,11 @@ fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
         status
             .is_success()
             .then_some("public, max-age=604800, immutable")
-    } else if path.starts_with("/msx/") {
+    } else if path.starts_with("/msx/")
+        || path == "/tv"
+        || path == "/tv/"
+        || path.starts_with("/tv/api/")
+    {
         Some("no-store")
     } else if status.is_success()
         && (path.starts_with("/media/poster/")
@@ -1051,7 +1058,7 @@ async fn complete(
     })
 }
 
-fn is_episode(db: &Connection, id: &str) -> ApiResult<bool> {
+pub(crate) fn is_episode(db: &Connection, id: &str) -> ApiResult<bool> {
     db.query_row("SELECT EXISTS(SELECT 1 FROM movies WHERE id=?1 AND json_extract(metadata,'$.series') IS NOT NULL)", [id], |row| row.get(0)).map_err(internal)
 }
 
@@ -1402,6 +1409,11 @@ mod tests {
         );
         assert_eq!(
             cache_control("/msx/movies.json", StatusCode::OK),
+            Some("no-store")
+        );
+        assert_eq!(cache_control("/tv", StatusCode::OK), Some("no-store"));
+        assert_eq!(
+            cache_control("/tv/api/bootstrap", StatusCode::OK),
             Some("no-store")
         );
         assert_eq!(

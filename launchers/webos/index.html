@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bui’s Media Cave</title>
+<style>
+  html,body{margin:0;height:100%;background:#080a0f;color:#f3f5f8;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center}
+  .box{width:540px;max-width:90vw;background:#11151e;border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:36px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+  .mark{width:56px;height:56px;border-radius:14px;background:linear-gradient(135deg,#f5b53d,#c98208);color:#111;font-weight:900;font-size:28px;line-height:56px;margin:0 auto 18px}
+  h1{margin:0 0 8px;font-size:28px}
+  p{color:#9ba7bb;margin:0 0 22px}
+  input{width:100%;box-sizing:border-box;padding:13px 16px;border-radius:10px;border:2px solid rgba(255,255,255,.15);background:#0b0e15;color:#fff;font-size:17px;margin-bottom:16px}
+  input:focus,button:focus{border-color:#f5b53d;outline:none}
+  button{padding:12px 24px;border-radius:10px;border:0;background:linear-gradient(135deg,#f5b53d,#c98208);color:#111;font-size:17px;font-weight:750;cursor:pointer}
+  .err{color:#ff8a8a;margin-top:12px;min-height:22px}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="mark">B</div>
+  <h1>Bui’s Media Cave</h1>
+  <p id="status">Connecting to your NAS…</p>
+  <form id="form" style="display:none">
+    <input id="url" type="url" value="http://192.168.8.26:8090" placeholder="http://192.168.8.26:8090">
+    <button type="submit">Connect</button>
+  </form>
+  <div id="err" class="err"></div>
+</div>
+<script>
+(function () {
+  var KEY = "mediacave_server_url";
+  var DEFAULT_URL = "http://192.168.8.26:8090";
+  var saved = (localStorage.getItem(KEY) || DEFAULT_URL).replace(/\/+$/, "");
+
+  function showForm(msg) {
+    document.getElementById("status").textContent = "Enter your MediaCave NAS address";
+    document.getElementById("form").style.display = "block";
+    document.getElementById("url").value = saved;
+    document.getElementById("err").textContent = msg || "";
+    document.getElementById("url").focus();
+  }
+
+  function tryConnect(base) {
+    base = (base || "").trim().replace(/\/+$/, "");
+    if (!/^https?:\/\//i.test(base)) {
+      showForm("Use http:// or https:// followed by your NAS IP and port.");
+      return;
+    }
+    document.getElementById("status").textContent = "Connecting to " + base + "…";
+    document.getElementById("form").style.display = "none";
+    document.getElementById("err").textContent = "";
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", base + "/tv/api/bootstrap", true);
+    xhr.timeout = 4500;
+    xhr.onload = function () {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        localStorage.setItem(KEY, base);
+        location.replace(base + "/tv?platform=webos");
+      } else {
+        showForm("Server returned HTTP " + xhr.status);
+      }
+    };
+    xhr.ontimeout = xhr.onerror = function () {
+      showForm("Could not reach " + base);
+    };
+    xhr.send();
+  }
+
+  document.getElementById("form").onsubmit = function (e) {
+    e.preventDefault();
+    tryConnect(document.getElementById("url").value);
+  };
+
+  tryConnect(saved);
+}());
+</script>
+</body>
+</html>

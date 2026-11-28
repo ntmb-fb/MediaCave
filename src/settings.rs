@@ -231,6 +231,17 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         if method == "get_connections" {
             return Ok(crate::connections::status(&db)?);
         }
+        if method == "get_lg_devmode" {
+            return Ok(crate::lg_devmode::status(&db)?);
+        }
+        if method == "save_lg_devmode" {
+            return Ok(crate::lg_devmode::save(&mut db, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+        }
+        if method == "renew_lg_devmode_now" {
+            return Ok(crate::lg_devmode::renew_now(&db)
+                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+        }
         if matches!(
             method.as_str(),
             "save_tmdb" | "save_subtitles_providers" | "save_mcp_access"

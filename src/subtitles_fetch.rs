@@ -2,7 +2,7 @@ use crate::{
     catalog::{self, Movie},
     connections,
     importer::subtitles,
-    tv::{ApiResult, App, internal, msx_action},
+    tv::{ApiResult, App, Pilot, internal, msx_action},
 };
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -418,107 +418,127 @@ fn fetch_subdl(
     Ok(saved)
 }
 
+pub(crate) enum FetchOutcome {
+    NoProviders,
+    AlreadyComplete,
+    Saved(Vec<(String, String)>),
+    NoneFound,
+}
+
+pub(crate) fn fetch_core(app: &Pilot, id: &str) -> ApiResult<FetchOutcome> {
+    if id.starts_with("personal-") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (os_key, subdl_key, movie, files, fetched_langs) = {
+        let db = app.database();
+        let (os_key, subdl_key) = connections::subtitle_keys(&db).map_err(internal)?;
+        let row: Option<(String, String)> = db
+            .query_row(
+                "SELECT m.metadata, f.assets FROM movies m JOIN film_assets f USING(id) WHERE m.id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?;
+        let Some((meta_json, assets_json)) = row else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let movie: Movie = serde_json::from_str(&meta_json).map_err(internal)?;
+        let files: catalog::MovieFiles = serde_json::from_str(&assets_json).map_err(internal)?;
+        let mut stmt = db
+            .prepare("SELECT lang FROM fetched_subtitles WHERE movie_id=?1")
+            .map_err(internal)?;
+        let fetched_langs: HashSet<String> = stmt
+            .query_map([id], |r| r.get::<_, String>(0))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(internal)?;
+        (os_key, subdl_key, movie, files, fetched_langs)
+    };
+
+    if os_key.is_empty() && subdl_key.is_empty() {
+        return Ok(FetchOutcome::NoProviders);
+    }
+
+    let mut missing: Vec<&'static str> = TARGET_LANGUAGES
+        .iter()
+        .map(|(code, _)| *code)
+        .filter(|code| !files.subtitles.contains_key(*code) && !fetched_langs.contains(*code))
+        .collect();
+
+    if missing.is_empty() {
+        return Ok(FetchOutcome::AlreadyComplete);
+    }
+
+    let video_hash = app
+        .film
+        .as_ref()
+        .and_then(|root| crate::importer::resolve(root, &files.video).ok())
+        .and_then(|p| moviehash(&p).ok());
+
+    let target = SearchTarget {
+        movie_id: id,
+        title: &movie.title,
+        year: movie.year,
+        tmdb_id: files.tmdb_id,
+        imdb_id: files.imdb_id.as_deref(),
+        hash: video_hash.as_deref(),
+        captions_dir: &app.captions,
+    };
+
+    let mut saved = Vec::new();
+    match fetch_opensubtitles(&os_key, &missing, &target) {
+        Ok(found) => saved.extend(found),
+        Err(err) => eprintln!("OpenSubtitles fetch: {err}"),
+    }
+
+    let got: HashSet<String> = saved.iter().map(|(l, _, _)| l.clone()).collect();
+    missing.retain(|code| !got.contains(*code));
+
+    if !missing.is_empty() {
+        match fetch_subdl(&subdl_key, &missing, &target) {
+            Ok(found) => saved.extend(found),
+            Err(err) => eprintln!("Subdl fetch: {err}"),
+        }
+    }
+
+    if saved.is_empty() {
+        return Ok(FetchOutcome::NoneFound);
+    }
+
+    let db = app.database();
+    for (lang, label, rel) in &saved {
+        db.execute(
+            "INSERT INTO fetched_subtitles(movie_id, lang, label, file) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(movie_id, lang) DO UPDATE SET label=excluded.label, file=excluded.file",
+            params![id, lang, label, rel],
+        )
+        .map_err(internal)?;
+    }
+
+    Ok(FetchOutcome::Saved(
+        saved
+            .into_iter()
+            .map(|(lang, label, _)| (lang, label))
+            .collect(),
+    ))
+}
+
 pub(crate) async fn fetch_for_movie(
     State(app): App,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
-        if id.starts_with("personal-") {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        let (os_key, subdl_key, movie, files, fetched_langs) = {
-            let db = app.database();
-            let (os_key, subdl_key) = connections::subtitle_keys(&db).map_err(internal)?;
-            let row: Option<(String, String)> = db
-                .query_row(
-                    "SELECT m.metadata, f.assets FROM movies m JOIN film_assets f USING(id) WHERE m.id=?1",
-                    [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(internal)?;
-            let Some((meta_json, assets_json)) = row else {
-                return Err(StatusCode::NOT_FOUND);
-            };
-            let movie: Movie = serde_json::from_str(&meta_json).map_err(internal)?;
-            let files: catalog::MovieFiles =
-                serde_json::from_str(&assets_json).map_err(internal)?;
-            let mut stmt = db
-                .prepare("SELECT lang FROM fetched_subtitles WHERE movie_id=?1")
-                .map_err(internal)?;
-            let fetched_langs: HashSet<String> = stmt
-                .query_map([&id], |r| r.get::<_, String>(0))
-                .map_err(internal)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(internal)?;
-            (os_key, subdl_key, movie, files, fetched_langs)
-        };
-
-        if os_key.is_empty() && subdl_key.is_empty() {
-            return Ok(msx_action(json!({
-                "action": "info:Add an OpenSubtitles or Subdl API key in Settings to fetch subtitles."
-            })));
-        }
-
-        let mut missing: Vec<&'static str> = TARGET_LANGUAGES
-            .iter()
-            .map(|(code, _)| *code)
-            .filter(|code| !files.subtitles.contains_key(*code) && !fetched_langs.contains(*code))
-            .collect();
-
-        if missing.is_empty() {
-            return Ok(msx_action(json!({"action": "reload:content"})));
-        }
-
-        let video_hash = app
-            .film
-            .as_ref()
-            .and_then(|root| crate::importer::resolve(root, &files.video).ok())
-            .and_then(|p| moviehash(&p).ok());
-
-        let target = SearchTarget {
-            movie_id: &id,
-            title: &movie.title,
-            year: movie.year,
-            tmdb_id: files.tmdb_id,
-            imdb_id: files.imdb_id.as_deref(),
-            hash: video_hash.as_deref(),
-            captions_dir: &app.captions,
-        };
-
-        let mut saved = Vec::new();
-        match fetch_opensubtitles(&os_key, &missing, &target) {
-            Ok(found) => saved.extend(found),
-            Err(err) => eprintln!("OpenSubtitles fetch: {err}"),
-        }
-
-        let got: HashSet<String> = saved.iter().map(|(l, _, _)| l.clone()).collect();
-        missing.retain(|code| !got.contains(*code));
-
-        if !missing.is_empty() {
-            match fetch_subdl(&subdl_key, &missing, &target) {
-                Ok(found) => saved.extend(found),
-                Err(err) => eprintln!("Subdl fetch: {err}"),
+        let action = match fetch_core(&app, &id)? {
+            FetchOutcome::NoProviders => {
+                "info:Add an OpenSubtitles or Subdl API key in Settings to fetch subtitles."
             }
-        }
-
-        if saved.is_empty() {
-            return Ok(msx_action(json!({
-                "action": "info:No Danish, Vietnamese, or English subtitles were found for this title."
-            })));
-        }
-
-        let db = app.database();
-        for (lang, label, rel) in &saved {
-            db.execute(
-                "INSERT INTO fetched_subtitles(movie_id, lang, label, file) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(movie_id, lang) DO UPDATE SET label=excluded.label, file=excluded.file",
-                params![id, lang, label, rel],
-            )
-            .map_err(internal)?;
-        }
-
-        Ok(msx_action(json!({"action": "reload:content"})))
+            FetchOutcome::AlreadyComplete | FetchOutcome::Saved(_) => "reload:content",
+            FetchOutcome::NoneFound => {
+                "info:No Danish, Vietnamese, or English subtitles were found for this title."
+            }
+        };
+        Ok(msx_action(json!({ "action": action })))
     })
 }
 

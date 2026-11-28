@@ -87,7 +87,7 @@ pub(crate) struct Browse {
     offset: u32,
 }
 
-fn root_title(id: &str) -> &str {
+pub(crate) fn root_title(id: &str) -> &str {
     match id {
         "photo" => "Photo folders",
         "home" => "HomeVideos",
@@ -112,7 +112,7 @@ pub(crate) async fn homes(State(app): App, Query(q): Query<Browse>) -> ApiResult
     })
 }
 
-fn folder_info(app: &Pilot, id: &str) -> ApiResult<(String, String)> {
+pub(crate) fn folder_info(app: &Pilot, id: &str) -> ApiResult<(String, String)> {
     if app.personal.contains_key(id) {
         return Ok((id.into(), root_title(id).into()));
     }

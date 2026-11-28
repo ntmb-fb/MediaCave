@@ -6,6 +6,7 @@ mod connections;
 mod details;
 mod home;
 mod importer;
+mod lg_devmode;
 mod mcp;
 mod media_command;
 mod personal;
@@ -13,6 +14,7 @@ mod series;
 mod settings;
 mod subtitles_fetch;
 mod tv;
+mod webui;
 
 use std::{net::SocketAddr, path::PathBuf};
 

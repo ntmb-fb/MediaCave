@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.3`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.4`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -244,6 +244,15 @@ Use one entry per language. Each file path is relative to `--media-dir`.
 ```
 
 Use UTF-8 SRT or WebVTT files. MediaCave serves both as WebVTT.
+
+## Use the **Bui’s Media Cave** `/tv` Cinema Web UI and thin TV launchers
+
+In addition to Media Station X (`/msx/start.json`), MediaCave serves a custom full-screen 10-foot interface (**Bui’s Media Cave**) at `http://<nas>:8090/tv`:
+
+- Full-bleed hero artwork, *Continue Watching* / *Recently Added* / genre carousels, quick movie search & sorting, TV show season/episode views, photo slideshow lightbox, **Ask Bui’s Media Cave** (with voice + phone QR), and the manual **Fetch subtitles** (`da`/`vi`/`en`) button.
+- Plays directly in any browser or wraps in a one-time zero-rooting thin launcher so future UI updates come straight from your NAS:
+  - **LG C1 (`launchers/webos/`):** Install once via LG Developer Mode + webOS Dev Manager (`icon.png`, `largeIcon.png`, `appinfo.json`, `index.html`). Plays natively in LG hardware `<video>` with WebVTT subtitles and shared resume. Enable **LG Developer Mode Auto-Renew** in `/settings` (with your TV's Dev Mode session token) so MediaCave renews the LG session every 24 hours automatically. See [launchers/webos/README.md](launchers/webos/README.md).
+  - **NVIDIA Shield (`launchers/androidtv/`):** Thin Android TV WebView app that bridges playback directly to **VLC** with full resume/watched/next-episode sync and native Shield voice mic input. See [launchers/androidtv/README.md](launchers/androidtv/README.md).
 
 ## Check the two TVs
 

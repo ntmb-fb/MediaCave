@@ -59,6 +59,15 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <div class="bar"><button id="savePerformance" class="primary" disabled>Save performance</button><small id="performanceStatus" role="status"></small></div>
 </form>
 </article>
+<article style="margin-top: 16px">
+<form id="lgDevMode"><h2>LG Developer Mode Auto-Renew</h2>
+<p>Keep your sideloaded webOS launcher active automatically without touching the TV.</p>
+<div class="bar"><input id="lgDevEnabled" type="checkbox" style="height:19px;width:19px;accent-color:#a6eeb9" disabled><label for="lgDevEnabled">Automatically renew LG Developer Mode every 24 hours</label></div>
+<label for="lgDevToken">LG Dev Mode session token</label><div class="bar"><input id="lgDevToken" type="password" maxlength="1024" autocomplete="off"></div>
+<small>Find it in webOS Dev Manager or by reading <code>/var/luna/preferences/devmode_enabled</code> on the TV.</small>
+<div class="bar"><button id="saveLgDev" class="primary" disabled>Save LG Dev Mode</button><button id="renewLgNow" type="button" hidden>Renew now</button><small id="lgDevStatus" role="status"></small></div>
+</form>
+</article>
 <p id="emptySources" hidden>Mount a media share in Container Manager to choose folders here.</p>
 <div id="panel" hidden>
 <div class="bar"><label for="sources">Media source</label><select id="sources"></select><small id="mount"></small></div>
@@ -208,6 +217,40 @@ el('performance').onsubmit=async event=>{
  }catch(error){status.textContent=error.message;setPerfControls(false);}
 };
 call('get_performance_settings').then(showPerformance).catch(error=>{el('performanceStatus').textContent=error.message;});
+let lgDev;
+function showLgDev(data){
+ lgDev=data;
+ el('lgDevEnabled').checked=!!data.enabled;
+ el('lgDevEnabled').disabled=false;
+ el('lgDevToken').value='';
+ el('lgDevToken').placeholder=data.has_token?'Saved token':'Paste session token from webOS Dev Manager';
+ el('saveLgDev').disabled=false;
+ el('renewLgNow').hidden=!data.has_token;
+ el('renewLgNow').disabled=false;
+ const parts=[data.enabled?'Enabled':'Disabled'];
+ if(data.last_renewed_at){parts.push('Last renewed '+new Date(data.last_renewed_at*1000).toLocaleString());}
+ if(data.last_status){parts.push(data.last_status);}
+ el('lgDevStatus').textContent=parts.join(' · ');
+}
+el('lgDevMode').onsubmit=async event=>{
+ event.preventDefault();
+ el('saveLgDev').disabled=true;el('renewLgNow').disabled=true;
+ try{
+  const data=await call('save_lg_devmode',{
+   enabled:el('lgDevEnabled').checked,
+   session_token:el('lgDevToken').value||null,
+   revision:lgDev.revision
+  });
+  showLgDev(data);
+ }catch(error){el('lgDevStatus').textContent=error.message;}
+ finally{el('saveLgDev').disabled=false;el('renewLgNow').disabled=false;}
+};
+el('renewLgNow').onclick=async()=>{
+ el('renewLgNow').disabled=true;el('lgDevStatus').textContent='Renewing with LG…';
+ try{showLgDev(await call('renew_lg_devmode_now',{}));}
+ catch(error){el('lgDevStatus').textContent=error.message;el('renewLgNow').disabled=false;}
+};
+call('get_lg_devmode').then(showLgDev).catch(error=>{el('lgDevStatus').textContent=error.message;});
 function displayConnection(data){
  connections=data;
  el('tmdbKey').value='';
