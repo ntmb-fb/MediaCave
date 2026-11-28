@@ -57,7 +57,7 @@ pub(crate) struct Begin {
 pub(crate) async fn begin(State(app): App, Json(args): Json<Begin>) -> ApiResult<Json<Value>> {
     let mut sessions = app.ask.0.lock().map_err(internal)?;
     sessions.retain(|_, session| session.live());
-    if sessions.len() >= 128 {
+    if sessions.len() >= 32 {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let id = Uuid::new_v4();
@@ -127,10 +127,8 @@ pub(crate) async fn submit(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let (shield, turns) = {
         let mut sessions = app.ask.0.lock().map_err(internal)?;
-        let session = sessions
-            .get_mut(&id)
-            .filter(|s| s.live())
-            .ok_or(StatusCode::NOT_FOUND)?;
+        sessions.retain(|_, session| session.live());
+        let session = sessions.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
         if !matches!(session.stage, Stage::Input) {
             return Err(StatusCode::CONFLICT);
         }
@@ -174,10 +172,8 @@ pub(crate) async fn submit(
 pub(crate) async fn follow_up(State(app): App, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let id = Uuid::parse_str(&id).map_err(|_| StatusCode::NOT_FOUND)?;
     let mut sessions = app.ask.0.lock().map_err(internal)?;
-    let session = sessions
-        .get_mut(&id)
-        .filter(|s| s.live())
-        .ok_or(StatusCode::NOT_FOUND)?;
+    sessions.retain(|_, session| session.live());
+    let session = sessions.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     if !matches!(session.stage, Stage::Delivered) {
         return Err(StatusCode::CONFLICT);
     }
@@ -189,10 +185,8 @@ pub(crate) async fn follow_up(State(app): App, Path(id): Path<String>) -> ApiRes
 pub(crate) async fn results(State(app): App, Path(id): Path<String>) -> ApiResult<Response> {
     let id = Uuid::parse_str(&id).map_err(|_| StatusCode::NOT_FOUND)?;
     let mut sessions = app.ask.0.lock().map_err(internal)?;
-    let session = sessions
-        .get_mut(&id)
-        .filter(|s| s.live())
-        .ok_or(StatusCode::NOT_FOUND)?;
+    sessions.retain(|_, session| session.live());
+    let session = sessions.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     if matches!(session.stage, Stage::Ready(_))
         && let Stage::Ready(page) = std::mem::replace(&mut session.stage, Stage::Delivered)
     {

@@ -184,11 +184,77 @@ def check_settings(first):
         )[1]["result"]
 
     settings = fetch(base + "/settings")[1]
-    assert b"Select all" in settings and b"Items per page" in settings
+    assert b"Select all" in settings and b"Items per page" in settings and b"Performance" in settings
     preferences = {"movies": 8, "shows": 8, "videos": 4, "photos": 12}
     if first:
         assert api("save_grid_display", preferences) == (200, preferences)
     assert api("get_grid_display", {}) == (200, preferences)
+    perf = api("get_performance_settings", {})[1]
+    if first:
+        assert perf == {
+            "scan_interval_minutes": 30,
+            "extract_embedded_subtitles": True,
+            "preview_workers": 1,
+            "revision": 0,
+        }
+        assert (
+            api(
+                "save_performance_settings",
+                {
+                    "scan_interval_minutes": 7,
+                    "extract_embedded_subtitles": True,
+                    "preview_workers": 1,
+                    "revision": 0,
+                },
+            )[0]
+            == 400
+        )
+        assert (
+            api(
+                "save_performance_settings",
+                {
+                    "scan_interval_minutes": 30,
+                    "extract_embedded_subtitles": True,
+                    "preview_workers": 3,
+                    "revision": 0,
+                },
+            )[0]
+            == 400
+        )
+        code, saved_perf = api(
+            "save_performance_settings",
+            {
+                "scan_interval_minutes": 60,
+                "extract_embedded_subtitles": False,
+                "preview_workers": 2,
+                "revision": 0,
+            },
+        )
+        assert code == 200 and saved_perf == {
+            "scan_interval_minutes": 60,
+            "extract_embedded_subtitles": False,
+            "preview_workers": 2,
+            "revision": 1,
+        }
+        assert (
+            api(
+                "save_performance_settings",
+                {
+                    "scan_interval_minutes": 15,
+                    "extract_embedded_subtitles": True,
+                    "preview_workers": 1,
+                    "revision": 0,
+                },
+            )[0]
+            == 409
+        )
+    else:
+        assert perf == {
+            "scan_interval_minutes": 60,
+            "extract_embedded_subtitles": False,
+            "preview_workers": 2,
+            "revision": 1,
+        }
     menu = get(base + "/msx/menu.json")["menu"]
     albums = get(next(item["data"] for item in menu if item["label"] == "Photos"))
     assert albums["template"]["layout"] == "0,0,3,2"

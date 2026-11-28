@@ -111,6 +111,13 @@ pub struct CatalogEntry {
     pub playback: Playback,
 }
 
+pub struct MovieSummary {
+    pub id: String,
+    pub title: String,
+    pub year: Option<u16>,
+    pub playback: Playback,
+}
+
 impl Library {
     pub fn load(root: &Path, manifest_path: &Path, db_path: &Path) -> Result<(Self, Vec<Movie>)> {
         if root == Path::new("/media")
@@ -323,8 +330,12 @@ pub fn open_pilot(
     db.busy_timeout(Duration::from_secs(2))?;
     db.execute_batch(
         "PRAGMA journal_mode = WAL;
+         PRAGMA cache_size = -2048;
+         PRAGMA wal_autocheckpoint = 1000;
          CREATE TABLE IF NOT EXISTS movies (id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS movies_series_show ON movies(json_extract(metadata, '$.series.show_id'));
          CREATE TABLE IF NOT EXISTS movie_added (id TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS movie_added_at ON movie_added(added_at DESC);
          CREATE TABLE IF NOT EXISTS shows (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, poster TEXT);
          CREATE TABLE IF NOT EXISTS film_assets (id TEXT PRIMARY KEY, assets TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS folder_settings (source TEXT PRIMARY KEY, revision INTEGER NOT NULL, policy TEXT NOT NULL);
@@ -355,6 +366,10 @@ pub fn open_pilot(
             [],
         )?;
     }
+    transaction.execute(
+        "CREATE INDEX IF NOT EXISTS playback_continue ON playback(profile, watched, last_played DESC)",
+        [],
+    )?;
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
     for (id, files) in &library.movies {
         let needs_date: bool = transaction.query_row(
@@ -428,6 +443,32 @@ pub fn entries(
         });
     }
     result.sort_by_cached_key(|entry| (entry.movie.title.to_lowercase(), entry.movie.id.clone()));
+    Ok(result)
+}
+
+pub fn movie_summaries(db: &Connection, profile: &str) -> Result<Vec<MovieSummary>> {
+    let mut statement = db.prepare(
+        "SELECT m.id, COALESCE(m.metadata->>'title', m.id), json_extract(m.metadata, '$.year'),
+                COALESCE(p.position, 0), COALESCE(p.watched, 0), p.duration
+         FROM movies m LEFT JOIN playback p ON m.id = p.movie AND p.profile = ?1
+         WHERE json_extract(m.metadata, '$.series') IS NULL",
+    )?;
+    let rows = statement.query_map([profile], |row| {
+        Ok(MovieSummary {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            year: row
+                .get::<_, Option<i64>>(2)?
+                .and_then(|y| u16::try_from(y).ok()),
+            playback: Playback {
+                position_seconds: row.get(3)?,
+                watched: row.get(4)?,
+                duration_seconds: row.get(5)?,
+            },
+        })
+    })?;
+    let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    result.sort_by_cached_key(|entry| (entry.title.to_lowercase(), entry.id.clone()));
     Ok(result)
 }
 

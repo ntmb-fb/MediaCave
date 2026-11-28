@@ -92,7 +92,6 @@ pub(crate) async fn shows(
                 entry.watched += 1;
             }
         }
-        let mut background = None;
         let items = shows
             .into_values()
             .map(|show| {
@@ -103,11 +102,7 @@ pub(crate) async fn shows(
                     "action": format!("content:{}/msx/show/{}/details?player={}", app.base, show.id, query.navigation())
                 });
                 if show.has_poster {
-                    let poster = format!("{}/media/show-poster/{}", app.base, show.id);
-                    if background.is_none() {
-                        background = Some(poster.clone());
-                    }
-                    item["image"] = json!(poster);
+                    item["image"] = json!(format!("{}/media/show-poster/{}", app.base, show.id));
                 } else {
                     item["icon"] = json!("live-tv");
                 }
@@ -121,9 +116,6 @@ pub(crate) async fn shows(
             Grid::Shows.per_page(&db).map_err(internal)?,
         );
         page["template"]["imageFiller"] = json!("fit");
-        if let Some(bg) = background {
-            page["background"] = json!(bg);
-        }
         Ok(Json(page))
     })
 }

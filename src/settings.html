@@ -45,6 +45,16 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <div class="bar"><button id="saveAi" class="primary" disabled>Save AI settings</button><small id="aiStatus" role="status"></small></div>
 </form>
 </article>
+<article style="margin-top: 16px">
+<form id="performance"><h2>Performance</h2>
+<p>Tune background scanning and preview concurrency to reduce NAS CPU and memory usage.</p>
+<div class="bar"><label for="scanInterval">Library rescan interval</label><select id="scanInterval" disabled><option value="5">Every 5 minutes</option><option value="15">Every 15 minutes</option><option value="30" selected>Every 30 minutes</option><option value="60">Every hour</option><option value="180">Every 3 hours</option><option value="360">Every 6 hours</option></select></div>
+<div class="bar"><input id="extractEmbedded" type="checkbox" style="height:19px;width:19px;accent-color:#a6eeb9" disabled><label for="extractEmbedded">Extract embedded subtitles in background</label></div>
+<small>Turn off to use only adjacent .srt/.vtt files and keep NAS CPU near idle.</small>
+<div class="bar"><label for="previewWorkers">Photo preview workers</label><select id="previewWorkers" disabled><option value="1" selected>1 worker (Low CPU &amp; RAM)</option><option value="2">2 workers (Faster browsing)</option></select></div>
+<div class="bar"><button id="savePerformance" class="primary" disabled>Save performance</button><small id="performanceStatus" role="status"></small></div>
+</form>
+</article>
 <p id="emptySources" hidden>Mount a media share in Container Manager to choose folders here.</p>
 <div id="panel" hidden>
 <div class="bar"><label for="sources">Media source</label><select id="sources"></select><small id="mount"></small></div>
@@ -166,6 +176,37 @@ el('aiSettings').onsubmit=async event=>{
  finally{el('saveAi').disabled=false;el('aiProvider').disabled=false;}
 };
 call('get_ai_connection').then(showAiSettings).catch(error=>{el('aiStatus').textContent=error.message;});
+let perfSettings;
+function setPerfControls(disabled){
+ el('scanInterval').disabled=disabled;
+ el('extractEmbedded').disabled=disabled;
+ el('previewWorkers').disabled=disabled;
+ el('savePerformance').disabled=disabled;
+}
+function showPerformance(data){
+ perfSettings=data;
+ el('scanInterval').value=String(data.scan_interval_minutes);
+ el('extractEmbedded').checked=!!data.extract_embedded_subtitles;
+ el('previewWorkers').value=String(data.preview_workers);
+ setPerfControls(false);
+}
+el('performance').onsubmit=async event=>{
+ event.preventDefault();
+ const status=el('performanceStatus');
+ status.textContent='';
+ setPerfControls(true);
+ try{
+  const data=await call('save_performance_settings',{
+   scan_interval_minutes:Number(el('scanInterval').value),
+   extract_embedded_subtitles:el('extractEmbedded').checked,
+   preview_workers:Number(el('previewWorkers').value),
+   revision:perfSettings.revision
+  });
+  showPerformance(data);
+  status.textContent='Saved. Applied to background workers.';
+ }catch(error){status.textContent=error.message;setPerfControls(false);}
+};
+call('get_performance_settings').then(showPerformance).catch(error=>{el('performanceStatus').textContent=error.message;});
 function displayConnection(data){
  connections=data;el('serverUrl').value=data.url;el('apiKey').value='';
  el('apiKey').placeholder=data.has_key?'Saved key':'Enter the key from Jellyfin';

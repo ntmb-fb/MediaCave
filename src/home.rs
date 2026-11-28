@@ -94,18 +94,6 @@ fn shelf(app: &Pilot, db: &Connection, continuing: bool) -> anyhow::Result<Vec<T
     .collect()
 }
 
-pub(crate) fn ambient_backdrop(app: &Pilot, db: &Connection) -> Option<String> {
-    shelf(app, db, true)
-        .ok()
-        .and_then(|items| items.into_iter().next())
-        .or_else(|| {
-            shelf(app, db, false)
-                .ok()
-                .and_then(|items| items.into_iter().next())
-        })
-        .and_then(|title| title.backdrop.or(title.poster))
-}
-
 fn details(app: &Pilot, query: &PlayerQuery, title: &Title) -> String {
     format!(
         "content:{}/msx/details/{}?player={}",

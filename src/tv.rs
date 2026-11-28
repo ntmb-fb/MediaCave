@@ -123,7 +123,7 @@ impl MovieSort {
         }
     }
 
-    fn range_label(self, movie: &catalog::Movie, added: Option<&(i64, String)>) -> String {
+    fn range_label(self, movie: &catalog::MovieSummary, added: Option<&(i64, String)>) -> String {
         match self {
             Self::Newest | Self::Oldest => movie.year.map_or_else(
                 || format!("Year unknown · {}", movie.title),
@@ -395,6 +395,26 @@ fn trusted_tv_origin(base: &str, origin: &str) -> bool {
                 | "https://msx.benzac.de"
         )
 }
+fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
+    if path.starts_with("/msx/vendor/") {
+        status
+            .is_success()
+            .then_some("public, max-age=604800, immutable")
+    } else if path.starts_with("/msx/") {
+        Some("no-store")
+    } else if status.is_success()
+        && (path.starts_with("/media/poster/")
+            || path.starts_with("/media/backdrop/")
+            || path.starts_with("/media/show-poster/")
+            || path.starts_with("/media/album-preview/")
+            || path.starts_with("/media/thumbnail/")
+            || path.starts_with("/media/photo/"))
+    {
+        Some("private, max-age=86400")
+    } else {
+        None
+    }
+}
 async fn guard_host(State(app): App, request: Request, next: Next) -> Response {
     let host = request
         .headers()
@@ -420,12 +440,12 @@ async fn guard_host(State(app): App, request: Request, next: Next) -> Response {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    let is_msx = request.uri().path().starts_with("/msx/");
+    let path = request.uri().path().to_owned();
     let mut response = next.run(request).await;
-    if is_msx {
+    if let Some(value) = cache_control(&path, response.status()) {
         response
             .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     }
     response
 }
@@ -484,16 +504,10 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
         "icon": "mic",
         "data": format!("request:interaction:{}@{}/msx/ask-plugin.html", if shield {"shield"} else {"tv"}, app.base)
     }));
-    let background =
-        tokio::task::block_in_place(|| crate::home::ambient_backdrop(&app, &app.database()));
-    let mut root = json!({
+    Ok(Json(json!({
         "headline": format!("{{ico:{PLEX_GOLD}:play-circle-filled}} {{col:{PLEX_GOLD}}}Media{{col}}Cave"),
         "menu": menu
-    });
-    if let Some(bg) = background {
-        root["background"] = json!(bg);
-    }
-    Ok(Json(root))
+    })))
 }
 
 async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> Json<Value> {
@@ -522,10 +536,10 @@ async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> J
 async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
         let db = app.database();
-        let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
+        let entries = catalog::movie_summaries(&db, &app.profile).map_err(internal)?;
         let mut display = BTreeMap::new();
         if app.film.is_some() {
-            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}', coalesce(json_extract(assets, '$.backdrop'), CASE WHEN json_extract(assets,'$.jellyfin_backdrop_tag') IS NOT NULL THEN 'backdrop.jpg' END) FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
+            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -533,7 +547,6 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                         (
                             r.get::<_, Option<String>>(1)?.map(PathBuf::from),
                             r.get::<_, bool>(2)?,
-                            r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                         ),
                     ))
                 })
@@ -546,11 +559,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         for (id, files) in &app.library.movies {
             display.insert(
                 id.clone(),
-                (
-                    files.poster.clone(),
-                    !files.subtitles.is_empty(),
-                    files.backdrop.clone(),
-                ),
+                (files.poster.clone(), !files.subtitles.is_empty()),
             );
         }
         const RANGE_SIZE: usize = 120;
@@ -559,7 +568,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             .filter(|entry| {
                 query.all
                     || query.player != Player::Html5x
-                    || display.get(&entry.movie.id).is_some_and(|d| d.1)
+                    || display.get(&entry.id).is_some_and(|d| d.1)
             })
             .collect();
         let added = if matches!(query.sort, MovieSort::Recent | MovieSort::First) {
@@ -580,14 +589,14 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         };
         let movies_per_page = Grid::Movies.per_page(&db).map_err(internal)?;
         drop(db);
-        let added_time = |entry: &catalog::CatalogEntry| added.get(&entry.movie.id).map(|a| a.0);
+        let added_time = |entry: &catalog::MovieSummary| added.get(&entry.id).map(|a| a.0);
         match query.sort {
             MovieSort::Recent => movies.sort_by_key(|e| std::cmp::Reverse(added_time(e))),
             MovieSort::First => movies.sort_by_key(|e| (added_time(e).is_none(), added_time(e))),
             MovieSort::Title => {}
             MovieSort::Reverse => movies.reverse(),
-            MovieSort::Newest => movies.sort_by_key(|e| std::cmp::Reverse(e.movie.year)),
-            MovieSort::Oldest => movies.sort_by_key(|e| (e.movie.year.is_none(), e.movie.year)),
+            MovieSort::Newest => movies.sort_by_key(|e| std::cmp::Reverse(e.year)),
+            MovieSort::Oldest => movies.sort_by_key(|e| (e.year.is_none(), e.year)),
         }
         let sort_tile = || {
             json!({
@@ -611,11 +620,11 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             title = format!("Movies {}–{end} of {total}", start + 1);
         } else if total > RANGE_SIZE {
             let range_label =
-                |movie: &catalog::Movie| query.sort.range_label(movie, added.get(&movie.id));
+                |movie: &catalog::MovieSummary| query.sort.range_label(movie, added.get(&movie.id));
             let mut groups: Vec<_> = movies.chunks(RANGE_SIZE).enumerate().map(|(index, chunk)| {
                 let start = index * RANGE_SIZE;
                 json!({
-                    "title": format!("{} – {}", range_label(&chunk[0].movie), range_label(&chunk[chunk.len()-1].movie)),
+                    "title": format!("{} – {}", range_label(&chunk[0]), range_label(&chunk[chunk.len()-1])),
                     "titleFooter": format!("Movies {}–{} of {total}", start + 1, start + chunk.len()),
                     "icon": "folder",
                     "action": format!("content:{}&range={index}", query.movie_list_url(&app.base, query.sort))
@@ -624,9 +633,8 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             groups.insert(0, sort_tile());
             return Ok(Json(page(&format!("Movies ({total})"), groups)));
         }
-        let items: Vec<_> = visible.iter().map(|entry| {
-            let movie = &entry.movie;
-            let footer = playback_footer(entry.playback.position_seconds, entry.playback.watched, movie.year);
+        let items: Vec<_> = visible.iter().map(|movie| {
+            let footer = playback_footer(movie.playback.position_seconds, movie.playback.watched, movie.year);
             let mut item = json!({
                 "title": movie.title,
                 "titleFooter": footer,
@@ -642,25 +650,14 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             }
             apply_plex_progress(
                 &mut item,
-                entry.playback.position_seconds,
-                entry.playback.duration_seconds,
-                entry.playback.watched,
+                movie.playback.position_seconds,
+                movie.playback.duration_seconds,
+                movie.playback.watched,
             );
             item
         }).collect();
         let mut posters = grid_page(&title, items, movies_per_page);
         posters["template"]["imageFiller"] = json!("fit");
-        if let Some(bg) = visible.iter().find_map(|entry| {
-            let d = display.get(&entry.movie.id)?;
-            d.2.as_ref()
-                .map(|p| asset_url(&app, "backdrop", &entry.movie.id, p))
-                .or_else(|| {
-                    d.0.as_ref()
-                        .map(|p| asset_url(&app, "poster", &entry.movie.id, p))
-                })
-        }) {
-            posters["background"] = json!(bg);
-        }
         if total > 1 {
             posters["options"] = page("Movie options", vec![sort_tile()]);
         }
@@ -1228,6 +1225,56 @@ async fn backdrop_file(
     artwork_file(app, file, ImageKind::Backdrop, req).await
 }
 
+fn artwork_path(app: &Pilot, id: &str, kind: ImageKind) -> ApiResult<(Option<String>, PathBuf)> {
+    if let Some(files) = app.library.movies.get(id) {
+        let path = match kind {
+            ImageKind::Poster => &files.poster,
+            ImageKind::Backdrop => &files.backdrop,
+        }
+        .clone()
+        .ok_or(StatusCode::NOT_FOUND)?;
+        return Ok((None, path));
+    }
+    if id.starts_with("personal-") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let assets: String = app
+        .database()
+        .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let files: catalog::MovieFiles = serde_json::from_str(&assets).map_err(internal)?;
+    let root = if files.series { &app.series } else { &app.film }
+        .as_ref()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let (local_path, tag, suffix) = match kind {
+        ImageKind::Poster => (files.poster, files.jellyfin_tag, ""),
+        ImageKind::Backdrop => (files.backdrop, files.jellyfin_backdrop_tag, "-backdrop"),
+    };
+    if let Some(local) = local_path
+        && let Ok(resolved) = crate::importer::resolve(root, &local)
+    {
+        return Ok((None, resolved));
+    }
+    if let Some(remote) = files
+        .jellyfin_id
+        .as_deref()
+        .filter(|id| jellyfin::valid_id(id))
+        && let Some(tag) = tag.as_deref()
+        && tag.len() == 24
+        && tag.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Ok((
+            Some(remote.to_owned()),
+            app.artwork.join(format!("{remote}-{tag}{suffix}.jpg")),
+        ));
+    }
+    Err(StatusCode::NOT_FOUND)
+}
+
 async fn artwork_file(
     app: Arc<Pilot>,
     file: String,
@@ -1235,21 +1282,14 @@ async fn artwork_file(
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let files = tokio::task::block_in_place(|| movie_files(&app, id))?;
-    let image = match kind {
-        ImageKind::Poster => files.poster,
-        ImageKind::Backdrop => files.backdrop,
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
-    if let Some(remote) = files.jellyfin_id
-        && image.starts_with(&app.artwork)
-    {
+    let (remote, image) = tokio::task::block_in_place(|| artwork_path(&app, id, kind))?;
+    if let Some(remote) = remote {
         if !file.ends_with(".jpg") {
             return Err(StatusCode::NOT_FOUND);
         }
         let connection = tokio::task::block_in_place(|| jellyfin::connection(&app.database()))
             .map_err(internal)?;
-        static ARTWORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        static ARTWORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
         return crate::personal::cached_jpeg(
             image,
             &ARTWORK,
@@ -1324,5 +1364,29 @@ mod tests {
             srt_to_vtt("1\r\n 0:00:03,000  -->\t1:02:04,050 align:start\r\nHej, ven"),
             "WEBVTT\n\n1\n00:00:03.000 --> 01:02:04.050 align:start\nHej, ven\n"
         );
+    }
+    #[test]
+    fn cache_control_rules() {
+        assert_eq!(
+            cache_control("/msx/vendor/tvx-plugin.min.js", StatusCode::OK),
+            Some("public, max-age=604800, immutable")
+        );
+        assert_eq!(
+            cache_control("/msx/vendor/missing.js", StatusCode::NOT_FOUND),
+            None
+        );
+        assert_eq!(
+            cache_control("/msx/movies.json", StatusCode::OK),
+            Some("no-store")
+        );
+        assert_eq!(
+            cache_control("/media/poster/foo.jpg", StatusCode::OK),
+            Some("private, max-age=86400")
+        );
+        assert_eq!(
+            cache_control("/media/poster/foo.jpg", StatusCode::NOT_FOUND),
+            None
+        );
+        assert_eq!(cache_control("/media/movies/foo.mp4", StatusCode::OK), None);
     }
 }

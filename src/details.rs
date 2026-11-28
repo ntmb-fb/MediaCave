@@ -6,10 +6,20 @@ use axum::{
 };
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, process::Command, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 use tokio::sync::Semaphore;
 
+type CachedBadge = (u64, i128, usize, String);
 static PROBES: Semaphore = Semaphore::const_new(2);
+static BADGE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedBadge>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 use crate::{
     catalog::{self, Movie},
@@ -160,18 +170,47 @@ pub(crate) async fn video(
 ) -> ApiResult<Json<Value>> {
     let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
     let video = files.video.clone();
-    let streams = if let Ok(permit) = PROBES.try_acquire() {
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            probe(&video, Duration::from_secs(2))
+    let sub_count = files.subtitles.len();
+    let video_stat = tokio::task::block_in_place(|| {
+        video.metadata().ok().map(|m| {
+            (
+                m.len(),
+                i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
+            )
         })
-        .await
-        .map_err(internal)?
-        .ok()
+    });
+    let cached_badges = video_stat.and_then(|(len, mtime)| {
+        let cache = BADGE_CACHE.lock().ok()?;
+        let (c_len, c_mtime, c_subs, badges) = cache.get(&video)?;
+        (*c_len == len && *c_mtime == mtime && *c_subs == sub_count).then(|| badges.clone())
+    });
+    let badges = if let Some(badges) = cached_badges {
+        badges
     } else {
-        None
+        let probe_path = video.clone();
+        let streams = if let Ok(permit) = PROBES.try_acquire() {
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                probe(&probe_path, Duration::from_secs(2))
+            })
+            .await
+            .map_err(internal)?
+            .ok()
+        } else {
+            None
+        };
+        let computed = media_badges(streams.as_ref(), sub_count);
+        if streams.is_some()
+            && let Some((len, mtime)) = video_stat
+            && let Ok(mut cache) = BADGE_CACHE.lock()
+        {
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(video, (len, mtime, sub_count, computed.clone()));
+        }
+        computed
     };
-    let badges = media_badges(streams.as_ref(), files.subtitles.len());
     tokio::task::block_in_place(|| {
         let db = app.database();
         let entry = catalog::entries(&db, &app.profile, Some(&id))
@@ -344,7 +383,7 @@ pub(crate) async fn show_poster(
 }
 
 fn probe(path: &Path, limit: Duration) -> anyhow::Result<Value> {
-    crate::media_command::probe_with_limit(Command::new("ffprobe").args(["-v","error","-show_entries",
+    crate::media_command::probe_with_limit(Command::new("ffprobe").args(["-v","error","-probesize","500000","-analyzeduration","500000","-show_entries",
         "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
         "-of","json"]).arg(path).stdin(std::process::Stdio::null()),limit)
 }

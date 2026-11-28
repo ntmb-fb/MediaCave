@@ -14,9 +14,20 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::{Condvar, LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
+
+static SETTINGS_EPOCH: LazyLock<(Mutex<u64>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+
+pub fn notify_settings_changed() {
+    let (lock, cvar) = &*SETTINGS_EPOCH;
+    let mut epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *epoch = epoch.wrapping_add(1);
+    cvar.notify_all();
+}
 
 pub fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, StatusCode> {
     let root = root.canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
@@ -140,7 +151,9 @@ pub fn start(
                     lock.lock()?;
                     let mut conn = Connection::open(&db)?;
                     conn.busy_timeout(Duration::from_secs(15))?;
-                    conn.pragma_update(None, "synchronous", "NORMAL")?;
+                    conn.execute_batch(
+                        "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-512; PRAGMA temp_store=FILE;",
+                    )?;
                     films::run(
                         &mut conn,
                         &root,
@@ -175,13 +188,44 @@ pub fn start_personal(roots: &BTreeMap<String, PathBuf>, db: &Path) -> Result<()
     Ok(())
 }
 fn wait(deadline: Instant, mut changed: impl FnMut() -> Result<bool>) -> Result<()> {
-    while Instant::now() < deadline {
+    let (lock, cvar) = &*SETTINGS_EPOCH;
+    loop {
+        let epoch = *lock.lock().unwrap_or_else(|e| e.into_inner());
         if changed()? {
             break;
         }
-        thread::sleep(
-            Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
-        );
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (_guard, _) = cvar
+            .wait_timeout_while(guard, remaining, |e| *e == epoch)
+            .unwrap_or_else(|e| e.into_inner());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn settings_notification_wakes_wait_immediately() {
+        let flagged = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_flag = flagged.clone();
+        let start = Instant::now();
+        let handle = thread::spawn(move || {
+            wait(Instant::now() + Duration::from_secs(10), || {
+                Ok(worker_flag.load(Ordering::Acquire))
+            })
+            .unwrap();
+        });
+        thread::sleep(Duration::from_millis(50));
+        flagged.store(true, Ordering::Release);
+        notify_settings_changed();
+        handle.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
 }

@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.1`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.2`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -62,8 +62,9 @@ Keep original media in the film share, including the T folder. Removing a bind m
 MediaCave detects each source at the listed path. Set `MEDIACAVE_SERIES_DIR` if your series mount uses another path.
 For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, `MEDIACAVE_HOMEVIDEOS_DIR`, or `MEDIACAVE_MISC_VIDEO_DIR`.
 
-MediaCave scans the mounted folders at startup and about every five minutes.
+MediaCave scans the mounted folders at startup and on the schedule configured under **Library settings → Performance** (every 30 minutes by default).
 Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
+You can also toggle background embedded subtitle extraction and photo preview worker concurrency in **Library settings → Performance** to reduce NAS CPU usage.
 MediaCave limits each preview to 60 seconds and each subtitle extraction to 15 minutes.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 Media Station X opens **Home**. Select **Resume** to continue the featured title.

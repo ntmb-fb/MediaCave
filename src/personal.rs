@@ -9,10 +9,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    future::Future,
     path::{Path as FsPath, PathBuf},
     process::Command,
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -21,7 +26,40 @@ use crate::{
     tv::{self, ApiResult, App, Pilot, grid_page, internal},
 };
 
-static CONVERSIONS: Semaphore = Semaphore::const_new(2);
+static PREVIEW_LIMIT: AtomicUsize = AtomicUsize::new(1);
+static PREVIEW_ACTIVE: Mutex<usize> = Mutex::new(0);
+static PREVIEW_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub(crate) fn set_preview_workers(count: usize) {
+    PREVIEW_LIMIT.store(count.clamp(1, 2), Ordering::Release);
+    PREVIEW_NOTIFY.notify_waiters();
+}
+
+struct PreviewPermit;
+
+impl Drop for PreviewPermit {
+    fn drop(&mut self) {
+        let mut active = PREVIEW_ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        PREVIEW_NOTIFY.notify_one();
+    }
+}
+
+async fn acquire_preview_slot() -> PreviewPermit {
+    loop {
+        let notified = PREVIEW_NOTIFY.notified();
+        tokio::pin!(notified);
+        {
+            let mut active = PREVIEW_ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            if *active < PREVIEW_LIMIT.load(Ordering::Acquire) {
+                *active += 1;
+                return PreviewPermit;
+            }
+            notified.as_mut().enable();
+        }
+        notified.await;
+    }
+}
 
 pub(crate) fn roots() -> BTreeMap<String, PathBuf> {
     [
@@ -221,8 +259,27 @@ pub(crate) async fn cached_jpeg(
     render: impl FnOnce(&FsPath) -> anyhow::Result<()> + Send + 'static,
     req: Request,
 ) -> ApiResult<Response> {
+    cached_jpeg_with(
+        cache,
+        async { slots.acquire().await.map_err(internal) },
+        render,
+        req,
+    )
+    .await
+}
+
+async fn cached_jpeg_with<P, F>(
+    cache: PathBuf,
+    acquire: F,
+    render: impl FnOnce(&FsPath) -> anyhow::Result<()> + Send + 'static,
+    req: Request,
+) -> ApiResult<Response>
+where
+    P: Send + 'static,
+    F: Future<Output = ApiResult<P>>,
+{
     if !tokio::fs::try_exists(&cache).await.map_err(internal)? {
-        let permit = slots.acquire().await.map_err(internal)?;
+        let permit = acquire.await?;
         let target = cache.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = permit;
@@ -257,12 +314,12 @@ pub(crate) async fn preview(
         _ => return Err(StatusCode::NOT_FOUND),
     };
     let cache = app.preview_cache.join(format!("{id}-{stamp}-{w}.jpg"));
-    cached_jpeg(
+    cached_jpeg_with(
         cache,
-        &CONVERSIONS,
+        async { Ok(acquire_preview_slot().await) },
         move |temp| {
             if kind == "clip" {
-                crate::media_command::run(
+                crate::media_command::run_low_priority(
                     Command::new("ffmpeg")
                         .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
                         .arg(&path)
@@ -287,40 +344,31 @@ pub(crate) async fn preview(
                     "tif" | "tiff" => "tiff",
                     _ => anyhow::bail!("Unsupported photo format"),
                 };
-                crate::media_command::run(
-                    Command::new("magick")
-                        .stdin(std::fs::File::open(&path)?)
-                        .args([
-                            "-limit",
-                            "thread",
-                            "1",
-                            "-limit",
-                            "memory",
-                            "96MiB",
-                            "-limit",
-                            "map",
-                            "192MiB",
-                            "-limit",
-                            "disk",
-                            "512MiB",
-                            "-limit",
-                            "time",
-                            "55",
-                            &format!("{decoder}:-[0]"),
-                            "-auto-orient",
-                            "-thumbnail",
-                            &format!("{w}x{h}>"),
-                            "-background",
-                            "black",
-                            "-alpha",
-                            "remove",
-                            "-colorspace",
-                            "sRGB",
-                            "-strip",
-                            "-quality",
-                            "86",
-                        ])
-                        .arg(temp),
+                let mut cmd = Command::new("magick");
+                cmd.stdin(std::fs::File::open(&path)?).args([
+                    "-limit", "thread", "1", "-limit", "memory", "64MiB", "-limit", "map",
+                    "128MiB", "-limit", "disk", "256MiB", "-limit", "time", "55",
+                ]);
+                if decoder == "jpeg" {
+                    cmd.args(["-define", &format!("jpeg:size={}x{}", w * 2, h * 2)]);
+                }
+                crate::media_command::run_low_priority(
+                    cmd.args([
+                        &format!("{decoder}:-[0]"),
+                        "-auto-orient",
+                        "-thumbnail",
+                        &format!("{w}x{h}>"),
+                        "-background",
+                        "black",
+                        "-alpha",
+                        "remove",
+                        "-colorspace",
+                        "sRGB",
+                        "-strip",
+                        "-quality",
+                        "86",
+                    ])
+                    .arg(temp),
                     crate::media_command::PREVIEW,
                 )?;
             };

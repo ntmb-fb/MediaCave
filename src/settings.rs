@@ -51,8 +51,83 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS grid_display (
              section TEXT PRIMARY KEY, per_page INTEGER NOT NULL CHECK(per_page IN (4,8,12))
          );
-         INSERT OR IGNORE INTO grid_display VALUES('movies',8),('shows',8),('videos',8),('photos',8);",
+         INSERT OR IGNORE INTO grid_display VALUES('movies',8),('shows',8),('videos',8),('photos',8);
+         CREATE TABLE IF NOT EXISTS performance_settings (
+             id INTEGER PRIMARY KEY CHECK(id=1),
+             scan_interval_minutes INTEGER NOT NULL DEFAULT 30 CHECK(scan_interval_minutes IN (5,15,30,60,180,360)),
+             extract_embedded_subtitles INTEGER NOT NULL DEFAULT 1 CHECK(extract_embedded_subtitles IN (0,1)),
+             preview_workers INTEGER NOT NULL DEFAULT 1 CHECK(preview_workers IN (1,2)),
+             revision INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT OR IGNORE INTO performance_settings(id) VALUES(1);",
+    )?;
+    crate::personal::set_preview_workers(performance(db)?.preview_workers);
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Performance {
+    pub(crate) scan_interval_minutes: u64,
+    pub(crate) extract_embedded_subtitles: bool,
+    pub(crate) preview_workers: usize,
+    pub(crate) revision: i64,
+}
+
+pub(crate) fn performance(db: &Connection) -> rusqlite::Result<Performance> {
+    db.query_row(
+        "SELECT scan_interval_minutes, extract_embedded_subtitles, preview_workers, revision
+         FROM performance_settings WHERE id=1",
+        [],
+        |row| {
+            Ok(Performance {
+                scan_interval_minutes: row.get::<_, i64>(0)? as u64,
+                extract_embedded_subtitles: row.get(1)?,
+                preview_workers: row.get::<_, i64>(2)? as usize,
+                revision: row.get(3)?,
+            })
+        },
     )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PerformanceEdit {
+    scan_interval_minutes: u64,
+    extract_embedded_subtitles: bool,
+    preview_workers: usize,
+    revision: i64,
+}
+
+fn save_performance(db: &mut Connection, args: Value) -> anyhow::Result<Value> {
+    let edit: PerformanceEdit = serde_json::from_value(args)?;
+    anyhow::ensure!(
+        matches!(edit.scan_interval_minutes, 5 | 15 | 30 | 60 | 180 | 360),
+        "Choose a supported library scan interval."
+    );
+    anyhow::ensure!(
+        matches!(edit.preview_workers, 1 | 2),
+        "Choose 1 or 2 preview workers."
+    );
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let old = performance(&tx)?;
+    if old.revision != edit.revision {
+        return Ok(
+            json!({"error":"Settings changed. Reload the page before saving.","conflict":true}),
+        );
+    }
+    tx.execute(
+        "UPDATE performance_settings
+         SET scan_interval_minutes=?1, extract_embedded_subtitles=?2, preview_workers=?3, revision=revision+1
+         WHERE id=1 AND (scan_interval_minutes!=?1 OR extract_embedded_subtitles!=?2 OR preview_workers!=?3)",
+        rusqlite::params![
+            edit.scan_interval_minutes as i64,
+            edit.extract_embedded_subtitles,
+            edit.preview_workers as i64,
+        ],
+    )?;
+    let updated = performance(&tx)?;
+    tx.commit()?;
+    Ok(serde_json::to_value(updated)?)
 }
 
 fn grid_display(db: &Connection) -> rusqlite::Result<Value> {
@@ -136,6 +211,20 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         if method == "get_grid_display" {
             return Ok(grid_display(&db)?);
         }
+        if method == "get_performance_settings" {
+            return Ok(serde_json::to_value(performance(&db)?)?);
+        }
+        if method == "save_performance_settings" {
+            let result =
+                save_performance(&mut db, args).unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if result.get("error").is_none() {
+                if let Some(workers) = result["preview_workers"].as_u64() {
+                    crate::personal::set_preview_workers(workers as usize);
+                }
+                crate::importer::notify_settings_changed();
+            }
+            return Ok(result);
+        }
         if method == "get_ai_connection" {
             return Ok(crate::assistant::status(&db)?);
         }
@@ -147,13 +236,19 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
             return Ok(crate::connections::status(&db)?);
         }
         if matches!(method.as_str(), "save_jellyfin" | "save_mcp_access") {
-            return Ok(crate::connections::update(&mut db, &method, args)
-                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+            let result = crate::connections::update(&mut db, &method, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if method == "save_jellyfin" && result.get("error").is_none() {
+                crate::importer::notify_settings_changed();
+            }
+            return Ok(result);
         }
-        Ok::<_, anyhow::Error>(
-            crate::importer::policy::execute(&mut db, &roots, &method, &args)
-                .unwrap_or_else(|err| json!({"error":err.to_string()})),
-        )
+        let result = crate::importer::policy::execute(&mut db, &roots, &method, &args)
+            .unwrap_or_else(|err| json!({"error":err.to_string()}));
+        if method == SET && result.get("error").is_none() {
+            crate::importer::notify_settings_changed();
+        }
+        Ok::<_, anyhow::Error>(result)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -244,4 +339,43 @@ async fn mcp(
         _ => return Ok(Json(rpc_error(id, -32601, "Method not found")).into_response()),
     };
     Ok(Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn performance_settings_validate_and_track_revisions() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let initial = performance(&db).unwrap();
+        assert_eq!(initial.scan_interval_minutes, 30);
+        assert!(initial.extract_embedded_subtitles);
+        assert_eq!(initial.preview_workers, 1);
+        assert_eq!(initial.revision, 0);
+
+        let invalid = save_performance(
+            &mut db,
+            json!({"scan_interval_minutes": 7, "extract_embedded_subtitles": true, "preview_workers": 1, "revision": 0}),
+        );
+        assert!(invalid.is_err());
+
+        let saved = save_performance(
+            &mut db,
+            json!({"scan_interval_minutes": 60, "extract_embedded_subtitles": false, "preview_workers": 2, "revision": 0}),
+        )
+        .unwrap();
+        assert_eq!(saved["scan_interval_minutes"], 60);
+        assert_eq!(saved["extract_embedded_subtitles"], false);
+        assert_eq!(saved["preview_workers"], 2);
+        assert_eq!(saved["revision"], 1);
+
+        let conflict = save_performance(
+            &mut db,
+            json!({"scan_interval_minutes": 15, "extract_embedded_subtitles": true, "preview_workers": 1, "revision": 0}),
+        )
+        .unwrap();
+        assert_eq!(conflict["conflict"], true);
+    }
 }

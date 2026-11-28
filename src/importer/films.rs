@@ -1,7 +1,8 @@
 use super::{digest, ext, jellyfin, metadata, mtime, policy, stem, subtitles, wait, walk};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
@@ -14,8 +15,12 @@ use std::{
 use uuid::Uuid;
 
 static EXTRACTOR: Mutex<()> = Mutex::new(());
+type PriorRow = (String, String, Option<String>, f64);
+
 struct Pending {
     path: PathBuf,
+    rel_path: String,
+    fingerprint: [u8; 16],
     id: String,
     stamp: String,
     external: Vec<subtitles::Sidecar>,
@@ -25,6 +30,17 @@ fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+
+fn feed_stat(hasher: &mut Sha256, path: Option<&Path>) {
+    match path.and_then(|p| p.symlink_metadata().ok()) {
+        Some(m) if m.is_file() => {
+            hasher.update([1]);
+            hasher.update(m.len().to_le_bytes());
+            hasher.update(mtime(&m).to_le_bytes());
+        }
+        _ => hasher.update([0]),
+    }
 }
 
 fn quoted(path: &str) -> String {
@@ -74,37 +90,86 @@ pub(super) fn run(
         "film_sources"
     };
     db.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {table}(path TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,stamp TEXT NOT NULL,tracks TEXT,retry REAL DEFAULT 0); CREATE TEMP TABLE IF NOT EXISTS visible(id TEXT PRIMARY KEY);"))?;
+    let mut clean: HashMap<String, [u8; 16]> = HashMap::new();
+    let mut sidecars_done: HashMap<String, (String, Value)> = HashMap::new();
+    let mut last_state: Option<(i64, Option<i64>, Option<i128>, bool)> = None;
     loop {
         let (rev, policy) = policy::saved(db, source)?;
+        let perf = crate::settings::performance(db)?;
         let selection = policy.compile()?;
-        let mut jellyfin_rev = None;
-        let remote = if series {
-            HashMap::new()
+        let (jellyfin_rev, jellyfin_mtime, jellyfin_info, remote) = if series {
+            (None, None, None, Some(HashMap::new()))
         } else {
             let info = jellyfin::connection(db)?;
-            jellyfin_rev = Some(info.revision);
-            jellyfin::library(art, info).unwrap_or_else(|e| {
-                eprintln!("Jellyfin catalog: {e}");
-                HashMap::new()
-            })
+            let rev = Some(info.revision);
+            let eager = if jellyfin::needs_refresh(art, &info) {
+                Some(jellyfin::library(art, info.clone()).unwrap_or_else(|e| {
+                    eprintln!("Jellyfin catalog: {e}");
+                    HashMap::new()
+                }))
+            } else {
+                None
+            };
+            let mtime = jellyfin::cache_mtime(art, &info);
+            (rev, mtime, Some(info), eager)
         };
+        let state = (
+            rev,
+            jellyfin_rev,
+            jellyfin_mtime,
+            perf.extract_embedded_subtitles,
+        );
+        if last_state != Some(state) {
+            clean.clear();
+            clean.shrink_to_fit();
+            sidecars_done.clear();
+            sidecars_done.shrink_to_fit();
+            last_state = Some(state);
+        }
         let connection_changed = |db: &Connection| -> Result<bool> {
             match jellyfin_rev {
                 Some(rev) => Ok(jellyfin::revision(db)? != rev),
                 None => Ok(false),
             }
         };
+        let perf_changed = |db: &Connection| -> Result<bool> {
+            Ok(crate::settings::performance(db)?.revision != perf.revision)
+        };
+        let prior = {
+            let mut stmt =
+                db.prepare(&format!("SELECT path,id,stamp,tracks,retry FROM {table}"))?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, f64>(4)?,
+                    ),
+                ))
+            })?
+            .collect::<rusqlite::Result<HashMap<String, PriorRow>>>()?
+        };
         let mut scan = Scan {
             db,
             root,
             cache,
+            art,
             table,
             series,
+            extract_embedded: perf.extract_embedded_subtitles,
             manual,
+            jellyfin_info,
             remote,
+            prior,
+            clean: &mut clean,
+            sidecars_done: &mut sidecars_done,
             shows: HashMap::new(),
             pending: Vec::new(),
             batch: Vec::new(),
+            unchanged_visible: Vec::new(),
+            pending_clean: Vec::new(),
         };
         scan.db.execute("DELETE FROM visible", [])?;
         let scanned = walk(root, &selection, true, |dir, files| scan.folder(dir, files));
@@ -135,50 +200,67 @@ pub(super) fn run(
             "{table} scan: {count} imported, {} pending subtitle checks.",
             scan.pending.len()
         );
-        drop(scan.remote);
-        drop(scan.shows);
-        let deadline = Instant::now() + Duration::from_secs(300);
-        for item in std::mem::take(&mut scan.pending) {
+        let pending = std::mem::take(&mut scan.pending);
+        drop(scan);
+        let pace = pending.len() > 4;
+        let deadline = Instant::now() + Duration::from_secs(perf.scan_interval_minutes * 60);
+        for item in pending {
             let _guard = EXTRACTOR.lock().unwrap_or_else(|p| p.into_inner());
-            if policy::revision(scan.db, source)? != rev
-                || connection_changed(scan.db)?
+            if policy::revision(db, source)? != rev
+                || connection_changed(db)?
+                || perf_changed(db)?
                 || Instant::now() >= deadline
             {
                 break;
             }
+            let started = Instant::now();
             match prepare(&item, root, cache) {
-                Ok(tracks) => {
-                    let tx = scan
-                        .db
-                        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                Ok((tracks, extracted)) => {
+                    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     tx.execute(
                         &format!("UPDATE {table} SET tracks=?,retry=0 WHERE id=? AND stamp=?"),
                         params![tracks.to_string(), item.id, item.stamp],
                     )?;
                     tx.execute("UPDATE film_assets SET assets=json_set(assets,'$.subtitles',json(?)) WHERE id=?",params![tracks.to_string(),item.id])?;
                     tx.commit()?;
+                    clean.insert(item.rel_path, item.fingerprint);
+                    if pace && extracted {
+                        let cooldown = started
+                            .elapsed()
+                            .clamp(Duration::from_millis(250), Duration::from_secs(4));
+                        wait(Instant::now() + cooldown, || {
+                            Ok(policy::revision(db, source)? != rev
+                                || connection_changed(db)?
+                                || perf_changed(db)?)
+                        })?;
+                    }
                 }
                 Err(e) => {
                     eprintln!("Subtitle import {}: {e}", item.path.display());
-                    scan.db.execute(
+                    db.execute(
                         &format!("UPDATE {table} SET retry=? WHERE id=?"),
                         params![now() + 3600., item.id],
                     )?;
                 }
             }
         }
+        let _ = db.execute_batch("DELETE FROM visible; PRAGMA shrink_memory;");
         wait(deadline, || {
-            Ok(policy::revision(scan.db, source)? != rev || connection_changed(scan.db)?)
+            Ok(
+                policy::revision(db, source)? != rev
+                    || connection_changed(db)?
+                    || perf_changed(db)?,
+            )
         })?;
     }
 }
-fn prepare(item: &Pending, root: &Path, cache: &Path) -> Result<Value> {
-    let tracks = subtitles::prepare(&item.path, &item.external, cache, &item.id)?;
+fn prepare(item: &Pending, root: &Path, cache: &Path) -> Result<(Value, bool)> {
+    let result = subtitles::prepare(&item.path, &item.external, cache, &item.id)?;
     ensure!(
         signature(root, &item.path, &item.external)? == item.stamp,
         "File changed during extraction"
     );
-    Ok(tracks)
+    Ok(result)
 }
 struct Imported {
     path: String,
@@ -190,19 +272,38 @@ struct Imported {
 }
 struct Scan<'a> {
     batch: Vec<Imported>,
+    unchanged_visible: Vec<String>,
+    pending_clean: Vec<(String, [u8; 16])>,
     db: &'a mut Connection,
     root: &'a Path,
     cache: &'a Path,
+    art: &'a Path,
     table: &'static str,
     series: bool,
+    extract_embedded: bool,
     manual: &'a HashSet<(u64, u64)>,
-    remote: HashMap<String, Option<std::sync::Arc<jellyfin::Movie>>>,
+    jellyfin_info: Option<jellyfin::ConnectionInfo>,
+    remote: Option<HashMap<String, Option<std::sync::Arc<jellyfin::Movie>>>>,
+    prior: HashMap<String, PriorRow>,
+    clean: &'a mut HashMap<String, [u8; 16]>,
+    sidecars_done: &'a mut HashMap<String, (String, Value)>,
     shows: HashMap<String, String>,
     pending: Vec<Pending>,
 }
 impl Scan<'_> {
+    fn remote_map(&mut self) -> &HashMap<String, Option<std::sync::Arc<jellyfin::Movie>>> {
+        self.remote.get_or_insert_with(|| {
+            let Some(info) = self.jellyfin_info.take() else {
+                return HashMap::new();
+            };
+            jellyfin::library(self.art, info).unwrap_or_else(|e| {
+                eprintln!("Jellyfin catalog: {e}");
+                HashMap::new()
+            })
+        })
+    }
     fn flush(&mut self) -> Result<()> {
-        if self.batch.is_empty() {
+        if self.batch.is_empty() && self.unchanged_visible.is_empty() {
             return Ok(());
         }
         let table = self.table;
@@ -221,7 +322,16 @@ impl Scan<'_> {
             tx.execute("INSERT INTO film_assets(id,assets) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET assets=excluded.assets WHERE assets!=excluded.assets",params![row.id,row.assets])?;
             tx.execute("INSERT INTO visible VALUES(?)", [row.id])?;
         }
+        if !self.unchanged_visible.is_empty() {
+            let mut insert_visible = tx.prepare("INSERT INTO visible VALUES(?)")?;
+            for id in self.unchanged_visible.drain(..) {
+                insert_visible.execute([id])?;
+            }
+        }
         tx.commit()?;
+        for (path, fingerprint) in self.pending_clean.drain(..) {
+            self.clean.insert(path, fingerprint);
+        }
         Ok(())
     }
     fn folder(&mut self, dir: &Path, files: &[PathBuf]) -> Result<()> {
@@ -271,9 +381,11 @@ impl Scan<'_> {
                 continue;
             }
             let name = stem(video).to_lowercase();
-            let nfo = by_name
+            let nfo_path = by_name
                 .get(&format!("{name}.nfo"))
-                .or_else(|| single.then(|| by_name.get("movie.nfo")).flatten());
+                .or_else(|| single.then(|| by_name.get("movie.nfo")).flatten())
+                .copied()
+                .map(PathBuf::as_path);
             let poster = ["-poster.jpg", "-thumb.jpg", ".jpg", "-poster.png"]
                 .iter()
                 .find_map(|s| by_name.get(&format!("{name}{s}")))
@@ -303,38 +415,28 @@ impl Scan<'_> {
                     })
                     .flatten()
             });
-            let nfo = nfo.and_then(|p| metadata::nfo(p));
-            let doc = nfo
-                .as_deref()
-                .and_then(|n| roxmltree::Document::parse(n).ok());
             let relative = video.strip_prefix(self.root)?;
-            let mut episode = None;
-            if self.series {
-                let Some(mut e) = metadata::episode(relative, doc.as_ref()) else {
-                    continue;
-                };
-                self.show(relative, &mut e)?;
-                episode = Some(e);
-            }
+            let path = relative.to_str().context("Non-UTF-8 media path")?;
             let external = subtitles::sidecars(video, &subs, single, self.series);
             let stamp = signature(self.root, video, &external)?;
-            let path = relative.to_str().context("Non-UTF-8 media path")?;
-            let table = self.table;
-            let prior = self
-                .db
-                .query_row(
-                    &format!("SELECT id,stamp,tracks,retry FROM {table} WHERE path=?"),
-                    [path],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, f64>(3)?,
-                        ))
-                    },
-                )
-                .optional()?;
+            let show_dir = if self.series {
+                relative.iter().next().map(|part| self.root.join(part))
+            } else {
+                None
+            };
+            let show_nfo = show_dir.as_ref().map(|d| d.join("tvshow.nfo"));
+            let show_poster_jpg = show_dir.as_ref().map(|d| d.join("poster.jpg"));
+            let show_poster_png = show_dir.as_ref().map(|d| d.join("poster.png"));
+            let mut hasher = Sha256::new();
+            hasher.update(stamp.as_bytes());
+            feed_stat(&mut hasher, nfo_path);
+            feed_stat(&mut hasher, poster.map(|p| p.as_path()));
+            feed_stat(&mut hasher, backdrop.map(|p| p.as_path()));
+            feed_stat(&mut hasher, show_nfo.as_deref());
+            feed_stat(&mut hasher, show_poster_jpg.as_deref());
+            feed_stat(&mut hasher, show_poster_png.as_deref());
+            let fingerprint: [u8; 16] = hasher.finalize()[..16].try_into().unwrap();
+            let prior = self.prior.get(path);
             let mut tracks = None;
             let mut retry = 0.;
             let added_at = if prior.is_some() {
@@ -343,10 +445,11 @@ impl Scan<'_> {
                 now() as i64
             };
             let id = if let Some((id, old, data, after)) = prior {
-                if old == stamp {
-                    retry = after;
+                if *old == stamp {
+                    retry = *after;
                     tracks = data
-                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
                         .filter(|v| {
                             v.as_object().is_some_and(|map| {
                                 map.values().all(|t| {
@@ -356,8 +459,17 @@ impl Scan<'_> {
                                 })
                             })
                         });
+                    if (tracks.is_some() || !self.extract_embedded)
+                        && self.clean.get(path) == Some(&fingerprint)
+                    {
+                        self.unchanged_visible.push(id.clone());
+                        if self.unchanged_visible.len() >= 128 {
+                            self.flush()?;
+                        }
+                        continue;
+                    }
                 }
-                id
+                id.clone()
             } else {
                 format!(
                     "{}-{}",
@@ -365,10 +477,58 @@ impl Scan<'_> {
                     Uuid::new_v4().simple()
                 )
             };
-            let matched = self.remote.get(path).and_then(Option::as_ref);
-            let mut details =
-                metadata::metadata(video, doc.as_ref(), &id, matched.map(|m| &m.info));
-            let mut assets = json!({"video":path,"poster":poster.and_then(|p|p.strip_prefix(self.root).ok()),"subtitles":tracks.clone().unwrap_or_else(||json!({}))});
+            let nfo = nfo_path.and_then(metadata::nfo);
+            let doc = nfo
+                .as_deref()
+                .and_then(|n| roxmltree::Document::parse(n).ok());
+            let mut episode = None;
+            if self.series {
+                let Some(mut e) = metadata::episode(relative, doc.as_ref()) else {
+                    continue;
+                };
+                self.show(relative, &mut e)?;
+                episode = Some(e);
+            }
+            let matched = self
+                .remote_map()
+                .get(path)
+                .and_then(Option::as_ref)
+                .cloned();
+            let mut details = metadata::metadata(
+                video,
+                doc.as_ref(),
+                &id,
+                matched.as_deref().map(|m| &m.info),
+            );
+            let published_subs = if let Some(existing) = tracks.clone() {
+                existing
+            } else if !self.extract_embedded && !external.is_empty() {
+                let cached = self
+                    .sidecars_done
+                    .get(path)
+                    .filter(|(old_stamp, subs)| {
+                        old_stamp == &stamp
+                            && subs.as_object().is_some_and(|map| {
+                                map.values().all(|t| {
+                                    t["file"]
+                                        .as_str()
+                                        .is_some_and(|p| self.cache.join(p).is_file())
+                                })
+                            })
+                    })
+                    .map(|(_, subs)| subs.clone());
+                if let Some(subs) = cached {
+                    subs
+                } else {
+                    let prepared = subtitles::prepare_sidecars(&external, self.cache, &id)?;
+                    self.sidecars_done
+                        .insert(path.into(), (stamp.clone(), prepared.clone()));
+                    prepared
+                }
+            } else {
+                json!({})
+            };
+            let mut assets = json!({"video":path,"poster":poster.and_then(|p|p.strip_prefix(self.root).ok()),"subtitles":published_subs});
             if let Some(backdrop) = backdrop {
                 assets["backdrop"] = json!(backdrop.strip_prefix(self.root)?);
             }
@@ -403,12 +563,17 @@ impl Scan<'_> {
                 assets: assets.to_string(),
                 added_at,
             });
+            if tracks.is_some() || !self.extract_embedded {
+                self.pending_clean.push((path.into(), fingerprint));
+            }
             if self.batch.len() >= 64 {
                 self.flush()?;
             }
-            if tracks.is_none() && retry <= now() {
+            if self.extract_embedded && tracks.is_none() && retry <= now() {
                 self.pending.push(Pending {
                     path: video.to_owned(),
+                    rel_path: path.into(),
+                    fingerprint,
                     id,
                     stamp,
                     external,

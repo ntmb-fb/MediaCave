@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone)]
 pub struct ConnectionInfo {
     pub revision: i64,
     url: String,
@@ -36,10 +37,17 @@ pub fn revision(db: &rusqlite::Connection) -> rusqlite::Result<i64> {
         |r| r.get(0),
     )
 }
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into()
+});
+
 struct Client {
     url: String,
     key: String,
-    agent: ureq::Agent,
 }
 impl Client {
     fn new(info: ConnectionInfo) -> Result<Option<Self>> {
@@ -48,17 +56,11 @@ impl Client {
             return Ok(None);
         }
         crate::connections::validate_url(&url)?;
-        let agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .into();
-        Ok(Some(Self { url, key, agent }))
+        Ok(Some(Self { url, key }))
     }
     fn get(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
         let key = utf8_percent_encode(&self.key, NON_ALPHANUMERIC);
-        let mut response = self
-            .agent
+        let mut response = AGENT
             .get(format!("{}{path}", self.url))
             .header("Authorization", format!(r#"MediaBrowser Token="{key}""#))
             .call()?;
@@ -161,6 +163,24 @@ pub struct Movie {
 pub fn index_name(url: &str, key: &str) -> String {
     format!("library-{}.json", digest(format!("{url}\0{key}")))
 }
+pub fn cache_mtime(cache: &Path, info: &ConnectionInfo) -> Option<i128> {
+    if info.url.is_empty() || info.key.is_empty() {
+        return None;
+    }
+    let m = fs::metadata(cache.join(index_name(&info.url, &info.key))).ok()?;
+    Some(super::mtime(&m))
+}
+pub fn needs_refresh(cache: &Path, info: &ConnectionInfo) -> bool {
+    if info.url.is_empty() || info.key.is_empty() {
+        return false;
+    }
+    let file = cache.join(index_name(&info.url, &info.key));
+    fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age > Duration::from_secs(3600))
+}
 pub fn library(cache: &Path, info: ConnectionInfo) -> Result<HashMap<String, Option<Arc<Movie>>>> {
     let Some(client) = Client::new(info)? else {
         return Ok(HashMap::new());
@@ -232,7 +252,7 @@ pub(crate) fn image(info: ConnectionInfo, id: &str, kind: ImageKind, dest: &Path
     ensure!(valid_id(id), "Invalid Jellyfin image ID");
     let client = Client::new(info)?.context("Jellyfin is unavailable")?;
     let (image_path, width) = match kind {
-        ImageKind::Poster => ("Primary", 720),
+        ImageKind::Poster => ("Primary", 480),
         ImageKind::Backdrop => ("Backdrop/0", 1280),
     };
     let bytes = client.get(

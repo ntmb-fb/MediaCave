@@ -151,24 +151,74 @@ pub fn sidecars(video: &Path, files: &[PathBuf], single: bool, series: bool) -> 
 }
 
 fn probe(video: &Path) -> Result<Value> {
-    crate::media_command::probe(Command::new("ffprobe").args(["-v","error","-select_streams","s","-show_entries","stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired","-of","json"]).arg(video).stdin(Stdio::null()))
+    crate::media_command::probe_low_priority(Command::new("ffprobe").args(["-v","error","-select_streams","s","-show_entries","stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired","-of","json"]).arg(video).stdin(Stdio::null()))
 }
-pub fn prepare(video: &Path, external: &[Sidecar], cache: &Path, id: &str) -> Result<Value> {
-    let temp = tempfile::tempdir_in(cache)?;
+fn copy_sidecars(external: &[Sidecar], temp: &Path) -> Result<BTreeMap<String, (String, String)>> {
     let mut selected = BTreeMap::new();
     for sub in external {
         if let Ok(text) = read(&sub.path)
             && text.contains("-->")
         {
             let name = format!("{}.{}", sub.key, ext(&sub.path));
-            fs::write(temp.path().join(&name), text)?;
+            fs::write(temp.join(&name), text)?;
             selected.insert(sub.key.clone(), (sub.label.clone(), name));
         }
     }
+    Ok(selected)
+}
+
+fn publish_tracks(
+    selected: BTreeMap<String, (String, String)>,
+    temp: &Path,
+    cache: &Path,
+    id: &str,
+) -> Result<Value> {
+    let folder = format!("{id}-{}", Uuid::new_v4().simple());
+    let mut result = json!({});
+    for (k, (label, name)) in selected {
+        let path = temp.join(&name);
+        if usable_track(&path) {
+            result[k] = json!({"label":label,"file":format!("{folder}/{name}")});
+        }
+    }
+    if result != json!({}) {
+        fs::rename(temp, cache.join(folder))?;
+    }
+    Ok(result)
+}
+
+pub fn prepare_sidecars(external: &[Sidecar], cache: &Path, id: &str) -> Result<Value> {
+    if external.is_empty() {
+        return Ok(json!({}));
+    }
+    let temp = tempfile::tempdir_in(cache)?;
+    let selected = copy_sidecars(external, temp.path())?;
+    publish_tracks(selected, temp.path(), cache, id)
+}
+
+pub fn prepare(
+    video: &Path,
+    external: &[Sidecar],
+    cache: &Path,
+    id: &str,
+) -> Result<(Value, bool)> {
+    let temp = tempfile::tempdir_in(cache)?;
+    let mut selected = copy_sidecars(external, temp.path())?;
     let info = probe(video)?;
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(video);
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-vn",
+        "-an",
+        "-dn",
+        "-i",
+    ])
+    .arg(video);
     let mut extract = false;
     for s in info["streams"].as_array().into_iter().flatten() {
         if !matches!(
@@ -206,20 +256,10 @@ pub fn prepare(video: &Path, external: &[Sidecar], cache: &Path, id: &str) -> Re
         extract = true;
     }
     if extract {
-        crate::media_command::run(&mut cmd, crate::media_command::SUBTITLES)?;
+        crate::media_command::run_low_priority(&mut cmd, crate::media_command::SUBTITLES)?;
     }
-    let folder = format!("{id}-{}", Uuid::new_v4().simple());
-    let mut result = json!({});
-    for (k, (label, name)) in selected {
-        let path = temp.path().join(&name);
-        if usable_track(&path) {
-            result[k] = json!({"label":label,"file":format!("{folder}/{name}")});
-        }
-    }
-    if result != json!({}) {
-        fs::rename(temp.path(), cache.join(folder))?;
-    }
-    Ok(result)
+    let result = publish_tracks(selected, temp.path(), cache, id)?;
+    Ok((result, extract))
 }
 
 fn usable_track(path: &Path) -> bool {

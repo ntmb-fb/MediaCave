@@ -11,13 +11,26 @@ pub const PROBE: Duration = Duration::from_secs(120);
 pub const PREVIEW: Duration = Duration::from_secs(60);
 pub const SUBTITLES: Duration = Duration::from_secs(900);
 
-pub fn run(cmd: &mut Command, limit: Duration) -> Result<()> {
+pub fn run_low_priority(cmd: &mut Command, limit: Duration) -> Result<()> {
+    run_inner(cmd, limit, true)
+}
+
+fn run_inner(cmd: &mut Command, limit: Duration, low_priority: bool) -> Result<()> {
     let program = cmd.get_program().to_owned();
+    if low_priority {
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd
         .process_group(0)
         .spawn()
         .with_context(|| format!("Start {}", program.to_string_lossy()))?;
     let deadline = Instant::now() + limit;
+    let mut poll = Duration::from_millis(25);
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
@@ -27,7 +40,8 @@ pub fn run(cmd: &mut Command, limit: Duration) -> Result<()> {
             );
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             // The child leads its own group. Stop its decoder processes before reaping it.
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -40,16 +54,26 @@ pub fn run(cmd: &mut Command, limit: Duration) -> Result<()> {
                 limit.as_secs()
             );
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(poll.min(remaining));
+        poll = (poll * 2).min(Duration::from_millis(250));
     }
 }
-pub fn probe(cmd: &mut Command) -> Result<serde_json::Value> {
-    probe_with_limit(cmd, PROBE)
+
+pub fn probe_low_priority(cmd: &mut Command) -> Result<serde_json::Value> {
+    probe_with_limit_inner(cmd, PROBE, true)
 }
 
 pub fn probe_with_limit(cmd: &mut Command, limit: Duration) -> Result<serde_json::Value> {
+    probe_with_limit_inner(cmd, limit, false)
+}
+
+fn probe_with_limit_inner(
+    cmd: &mut Command,
+    limit: Duration,
+    low_priority: bool,
+) -> Result<serde_json::Value> {
     let mut output = tempfile::tempfile()?;
-    run(cmd.stdout(output.try_clone()?), limit)?;
+    run_inner(cmd.stdout(output.try_clone()?), limit, low_priority)?;
     let size = output.metadata()?.len();
     ensure!(size <= 4 * 1024 * 1024, "FFprobe output exceeds 4 MiB");
     output.rewind()?;
@@ -63,12 +87,17 @@ mod tests {
     fn slow_tool_releases_worker() {
         let start = Instant::now();
         assert!(
-            run(Command::new("sleep").arg("10"), Duration::from_millis(50))
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
+            run_inner(
+                Command::new("sleep").arg("10"),
+                Duration::from_millis(50),
+                false
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
         );
         assert!(start.elapsed() < Duration::from_secs(3));
-        run(&mut Command::new("true"), Duration::from_secs(1)).unwrap();
+        run_inner(&mut Command::new("true"), Duration::from_secs(1), false).unwrap();
+        run_low_priority(&mut Command::new("true"), Duration::from_secs(1)).unwrap();
     }
 }
