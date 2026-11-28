@@ -14,12 +14,21 @@ static PROBES: Semaphore = Semaphore::const_new(2);
 use crate::{
     catalog::{self, Movie},
     tv::{
-        ApiResult, App, PlayerQuery, asset_url, internal, movie_files, playback_footer, serve_asset,
+        ApiResult, App, PLEX_CTA, PLEX_GOLD, PLEX_MUTED, PLEX_PANEL, PLEX_SURFACE, PlayerQuery,
+        asset_url, internal, movie_files, playback_footer, serve_asset,
     },
 };
 
-fn button(label: &str, action: String, layout: &str) -> Value {
-    json!({"type":"button","label":label,"action":action,"layout":layout})
+fn button(label: &str, action: String, layout: &str, icon: &str, primary: bool) -> Value {
+    json!({
+        "type": "button",
+        "label": label,
+        "action": action,
+        "layout": layout,
+        "icon": icon,
+        "round": true,
+        "color": if primary { PLEX_CTA } else { PLEX_PANEL },
+    })
 }
 
 pub(crate) fn watched_action(base: &str, path: &str, watched: bool, season: Option<u32>) -> String {
@@ -69,15 +78,36 @@ pub(crate) async fn set_watched(
     })
 }
 
-fn overview(movie: &Movie, poster: Option<String>, badges: &str, buttons: Vec<Value>) -> Value {
+fn escape_msx(text: &str) -> String {
+    text.replace('{', "(").replace('}', ")")
+}
+
+fn escape_msx_multiline(text: &str) -> String {
+    escape_msx(text)
+        .replace("\r\n", "{br}")
+        .replace(['\r', '\n'], "{br}")
+}
+
+fn overview(
+    movie: &Movie,
+    poster: Option<String>,
+    background: Option<String>,
+    badges: &str,
+    buttons: Vec<Value>,
+) -> Value {
     let mut lines = Vec::new();
     if let Some(year) = movie.year {
-        lines.push(year.to_string());
+        lines.push(format!("{{col:{PLEX_GOLD}}}{year}{{col}}"));
     }
     if let Some(runtime) = movie.runtime_minutes {
-        lines.push(format!("{runtime} min"));
+        lines.push(format!("{{col:{PLEX_MUTED}}}{runtime} min{{col}}"));
     }
-    lines.extend(movie.genres.iter().cloned());
+    lines.extend(
+        movie
+            .genres
+            .iter()
+            .map(|genre| format!("{{col:{PLEX_MUTED}}}{}{{col}}", escape_msx(genre))),
+    );
     let mut text = Vec::new();
     if !lines.is_empty() {
         text.push(lines.join(" · "));
@@ -86,34 +116,41 @@ fn overview(movie: &Movie, poster: Option<String>, badges: &str, buttons: Vec<Va
         text.push(badges.to_owned());
     }
     if let Some(plot) = &movie.overview {
-        text.push(plot.clone());
+        text.push(escape_msx_multiline(plot));
     }
     if let Some(director) = &movie.director {
-        text.push(format!("Director · {director}"));
+        text.push(format!(
+            "{{col:{PLEX_MUTED}}}Director ·{{col}} {}",
+            escape_msx(director)
+        ));
     }
     if !movie.cast.is_empty() {
         text.push(format!(
-            "Cast · {}",
+            "{{col:{PLEX_MUTED}}}Cast ·{{col}} {}",
             movie
                 .cast
                 .iter()
                 .take(8)
-                .cloned()
+                .map(|member| escape_msx(member))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
     let mut items = buttons;
     let layout = if let Some(url) = poster {
-        items.push(json!({"type":"space","layout":"0,0,3,5","image":url,"imageFiller":"fit"}));
+        items.push(json!({"type":"space","layout":"0,0,3,5","round":true,"color":PLEX_SURFACE,"image":url,"imageFiller":"fit"}));
         "3,0,9,5"
     } else {
         "0,0,12,5"
     };
     if !text.is_empty() {
-        items.push(json!({"type":"space","color":"msx-glass","layout":layout,"text":text.join("{br}{br}")}));
+        items.push(json!({"type":"space","color":PLEX_PANEL,"round":true,"layout":layout,"text":text.join("{br}{br}")}));
     }
-    json!({"type":"pages","headline":movie.title,"pages":[{"items":items}]})
+    let mut root = json!({"type":"pages","headline":movie.title,"pages":[{"items":items}]});
+    if let Some(bg) = background {
+        root["background"] = json!(bg);
+    }
+    root
 }
 
 pub(crate) async fn video(
@@ -156,12 +193,16 @@ pub(crate) async fn video(
         {
             play.push_str(&format!("&subtitle={key}"));
         }
+        let mut primary = button(&label, play, "0,5,4,1", "play-arrow", true);
+        primary["focus"] = json!(true);
         let mut buttons = vec![
-            button(&label, play, "0,5,4,1"),
+            primary,
             button(
                 "Media info",
                 format!("content:{}/msx/media-info/{id}", app.base),
                 "4,5,4,1",
+                "info-outline",
+                false,
             ),
             button(
                 watched_label(entry.playback.watched),
@@ -172,6 +213,12 @@ pub(crate) async fn video(
                     None,
                 ),
                 "8,5,4,1",
+                if entry.playback.watched {
+                    "visibility-off"
+                } else {
+                    "check-circle"
+                },
+                false,
             ),
         ];
         if query.shield {
@@ -181,7 +228,13 @@ pub(crate) async fn video(
             {
                 launch.push_str(&format!("&subtitle={key}"));
             }
-            buttons.push(button("Play in VLC", launch, "9,5,3,1"));
+            buttons.push(button(
+                "Play in VLC",
+                launch,
+                "9,5,3,1",
+                "smart-display",
+                false,
+            ));
             for (i, button) in buttons.iter_mut().enumerate() {
                 button["layout"] = json!(format!("{},5,3,1", i * 3));
             }
@@ -189,7 +242,17 @@ pub(crate) async fn video(
         let image = files
             .poster
             .map(|path| asset_url(&app, "poster", &id, &path));
-        Ok(Json(overview(&entry.movie, image, &badges, buttons)))
+        let background = files
+            .backdrop
+            .map(|path| asset_url(&app, "backdrop", &id, &path))
+            .or_else(|| image.clone());
+        Ok(Json(overview(
+            &entry.movie,
+            image,
+            background,
+            &badges,
+            buttons,
+        )))
     })
 }
 
@@ -220,24 +283,35 @@ pub(crate) async fn show(
             .map_err(internal)?;
         let info: Movie = serde_json::from_str(&data).map_err(internal)?;
         let image = poster.then(|| format!("{}/media/show-poster/{id}", app.base));
+        let mut seasons_btn = button(
+            "Seasons",
+            format!(
+                "content:{}/msx/show/{id}?player={}",
+                app.base,
+                query.navigation()
+            ),
+            "0,5,6,1",
+            "video-library",
+            true,
+        );
+        seasons_btn["focus"] = json!(true);
         Ok(Json(overview(
             &info,
+            image.clone(),
             image,
             "",
             vec![
-                button(
-                    "Seasons",
-                    format!(
-                        "content:{}/msx/show/{id}?player={}",
-                        app.base,
-                        query.navigation()
-                    ),
-                    "0,5,6,1",
-                ),
+                seasons_btn,
                 button(
                     watched_label(all_watched),
                     watched_action(&app.base, &format!("show/{id}"), all_watched, None),
                     "6,5,6,1",
+                    if all_watched {
+                        "visibility-off"
+                    } else {
+                        "check-circle"
+                    },
+                    false,
                 ),
             ],
         )))
@@ -272,7 +346,7 @@ pub(crate) async fn show_poster(
 fn probe(path: &Path, limit: Duration) -> anyhow::Result<Value> {
     crate::media_command::probe_with_limit(Command::new("ffprobe").args(["-v","error","-show_entries",
         "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
-        "-of","json"]).arg(path),limit)
+        "-of","json"]).arg(path).stdin(std::process::Stdio::null()),limit)
 }
 
 fn codec_label(codec: &str) -> String {
@@ -380,7 +454,7 @@ fn stream_text(s: &Value) -> Option<(&'static str, String)> {
                 parts.push(format!("{channels} channels"));
             }
             if let Some(name) = s["tags"]["title"].as_str().filter(|name| !name.is_empty()) {
-                parts.push(name.into());
+                parts.push(escape_msx(name));
             }
             for (flag, label) in [
                 ("default", "default"),
@@ -410,13 +484,14 @@ pub(crate) async fn media_info(
         .to_string_lossy()
         .into_owned();
     let permit = PROBES.acquire().await.map_err(internal)?;
+    let video = files.video.clone();
     let info = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        probe(&files.video, crate::media_command::PROBE)
+        probe(&video, crate::media_command::PROBE)
     })
     .await
     .map_err(internal)?;
-    let mut rows = vec![("File", name)];
+    let mut rows = vec![("File", escape_msx(&name))];
     if let Ok(info) = info {
         if let Some(format) = info["format"]["format_name"].as_str() {
             let container = match format {
@@ -434,6 +509,7 @@ pub(crate) async fn media_info(
         if let Some(seconds) = info["format"]["duration"]
             .as_str()
             .and_then(|s| s.parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.0)
         {
             let n = seconds as u64;
             rows.push((
@@ -451,13 +527,69 @@ pub(crate) async fn media_info(
         ));
     }
     for track in files.subtitles.values() {
-        rows.push(("Prepared text subtitle", track.label.clone()));
+        rows.push(("Prepared text subtitle", escape_msx(&track.label)));
     }
     let items = rows
         .into_iter()
-        .map(|(heading, text)| json!({"title":format!("{heading} · {text}")}))
+        .map(|(heading, text)| json!({"title":format!("{{col:{PLEX_MUTED}}}{heading} ·{{col}} {text}")}))
         .collect::<Vec<_>>();
-    Ok(Json(
-        json!({"type":"pages","headline":"Media info","template":{"type":"default","layout":"0,0,12,1","centration":"title"},"items":items}),
-    ))
+    let mut root = json!({
+        "type":"pages",
+        "headline":"Media info",
+        "template":{"type":"default","layout":"0,0,12,1","centration":"title","color":PLEX_PANEL,"round":true},
+        "items":items
+    });
+    let background = files
+        .backdrop
+        .map(|path| asset_url(&app, "backdrop", &id, &path))
+        .or_else(|| {
+            files
+                .poster
+                .map(|path| asset_url(&app, "poster", &id, &path))
+        });
+    if let Some(bg) = background {
+        root["background"] = json!(bg);
+    }
+    Ok(Json(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_escapes_msx_braces_and_newlines_while_keeping_badges() {
+        let movie = Movie {
+            id: "test".into(),
+            title: "Test".into(),
+            year: Some(2024),
+            runtime_minutes: Some(90),
+            overview: Some("Line 1 {ico:bad}\nLine 2".into()),
+            director: Some("Dir {X}".into()),
+            genres: vec!["Drama {1}".into()],
+            cast: vec!["Actor {A}".into()],
+        };
+        let page = overview(
+            &movie,
+            None,
+            Some("http://example.test/bg.jpg".into()),
+            "{ico:msx-white:high-quality} 4K",
+            vec![button(
+                "Play",
+                "execute:play".into(),
+                "0,5,4,1",
+                "play-arrow",
+                true,
+            )],
+        );
+        assert_eq!(page["background"], "http://example.test/bg.jpg");
+        assert_eq!(page["pages"][0]["items"][0]["color"], PLEX_CTA);
+        assert_eq!(page["pages"][0]["items"][0]["round"], true);
+        let text = page["pages"][0]["items"][1]["text"].as_str().unwrap();
+        assert!(text.contains("{ico:msx-white:high-quality} 4K"));
+        assert!(text.contains("Drama (1)"));
+        assert!(text.contains("Line 1 (ico:bad){br}Line 2"));
+        assert!(text.contains("Director ·{col} Dir (X)"));
+        assert!(text.contains("Cast ·{col} Actor (A)"));
+    }
 }

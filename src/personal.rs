@@ -104,7 +104,7 @@ pub(crate) async fn folder(
         let db = app.database();
         let mut stmt = db
             .prepare(
-                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0)
+                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration
         FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
         ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE,i.id LIMIT 61 OFFSET ?3",
             )
@@ -117,6 +117,7 @@ pub(crate) async fn folder(
                     r.get::<_, String>(2)?,
                     r.get::<_, f64>(3)?,
                     r.get::<_, bool>(4)?,
+                    r.get::<_, Option<f64>>(5)?,
                 ))
             })
             .map_err(internal)?;
@@ -133,7 +134,7 @@ pub(crate) async fn folder(
             items.push(json!({"title":"Play slideshow","icon":"play-arrow","action":format!("slideshow:{}/msx/folder-slides/{id}",app.base)}));
         }
         for (n, row) in rows.enumerate() {
-            let (key, name, kind, pos, watched) = row.map_err(internal)?;
+            let (key, name, kind, pos, watched, duration) = row.map_err(internal)?;
             if n == 60 {
                 items.push(json!({"title":"Next page","icon":"arrow-forward","action":format!("content:{}/msx/folders/{id}?offset={}&shield={}",app.base,u64::from(q.offset)+60,q.shield)}));
                 break;
@@ -144,6 +145,7 @@ pub(crate) async fn folder(
             "clip"=>{
                 let mut tile=json!({"title":name,"image":thumb,"titleFooter":tv::playback_footer(pos,watched,None),
                     "action":format!("execute:{}/msx/play/{key}?player=html5x",app.base)});
+                tv::apply_plex_progress(&mut tile, pos, duration, watched);
                 if q.shield {tile["options"]=json!({"headline":"Playback","items":[{"title":"Play in VLC","action":format!("execute:{}/msx/play/{key}?player=vlc",app.base)}]});}
                 tile
             }

@@ -17,7 +17,10 @@ use uuid::Uuid;
 
 use crate::{
     catalog,
-    tv::{ApiResult, App, internal, playback_footer},
+    tv::{
+        ApiResult, App, PLEX_CTA, PLEX_PANEL, PLEX_SURFACE, apply_plex_progress, internal,
+        playback_footer,
+    },
 };
 
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -88,15 +91,20 @@ pub(crate) async fn phone_qr(State(app): App, Path(id): Path<String>) -> ApiResu
             .ok_or(StatusCode::NOT_FOUND)?;
     }
     let link = format!("{}/msx/ask.html?phone=1#{}", app.base, id.simple());
-    let code = qrcode::QrCode::new(link.as_bytes()).map_err(internal)?;
-    let qr = code
-        .render::<image::Luma<u8>>()
-        .min_dimensions(320, 320)
-        .build();
-    let mut png = std::io::Cursor::new(Vec::new());
-    qr.write_to(&mut png, image::ImageFormat::Png)
-        .map_err(internal)?;
-    Ok(([(header::CONTENT_TYPE, "image/png")], png.into_inner()).into_response())
+    let png = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let code = qrcode::QrCode::new(link.as_bytes())?;
+        let qr = code
+            .render::<image::Luma<u8>>()
+            .min_dimensions(320, 320)
+            .build();
+        let mut png = std::io::Cursor::new(Vec::new());
+        qr.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(png.into_inner())
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())
 }
 
 #[derive(Deserialize)]
@@ -137,11 +145,13 @@ pub(crate) async fn submit(
         if let Ok(mut sessions) = app.ask.0.lock()
             && let Some(session) = sessions.get_mut(&id)
         {
-            let (page, turn) = result.unwrap_or_else(|_| {
+            let (page, turn) = result.unwrap_or_else(|error| {
+                eprintln!("Ask MediaCave search failed: {error}");
                 (
                     no_results(
                         &app.base,
                         id,
+                        shield,
                         "Could not load the catalog",
                         "Try again in Ask MediaCave.",
                     ),
@@ -219,10 +229,10 @@ fn search(
                     cards.push(item);
                 }
                 let mut items = vec![
-                    json!({"type":"space","layout":"0,0,12,3","text":display_text(&answer.text)}),
+                    json!({"type":"space","layout":"0,0,12,3","color":PLEX_PANEL,"round":true,"text":display_text(&answer.text)}),
                 ];
                 items.extend(cards);
-                items.push(follow_up_tile(&app.base, id, "0,5,4,1"));
+                items.push(follow_up_tile(&app.base, id, shield, "0,5,4,1"));
                 let page =
                     json!({"type":"pages","headline":"Ask MediaCave","pages":[{"items":items}]});
                 return Ok((
@@ -233,7 +243,8 @@ fn search(
                     }),
                 ));
             }
-            Err(_) => {
+            Err(error) => {
+                eprintln!("Ask MediaCave provider error: {error}");
                 note = Some(
                     "The AI provider did not answer. Check its key, model and quota in Settings.",
                 );
@@ -252,11 +263,12 @@ fn search(
         no_results(
             &app.base,
             id,
+            shield,
             "No matching movies",
             note.unwrap_or("Try the title or a shorter request."),
         )
     } else {
-        let mut follow = follow_up_tile(&app.base, id, "0,0,3,2");
+        let mut follow = follow_up_tile(&app.base, id, shield, "0,0,3,2");
         follow
             .as_object_mut()
             .expect("result tile")
@@ -278,22 +290,31 @@ fn display_text(text: &str) -> String {
         .replace('\n', "{br}")
 }
 
-fn follow_up_tile(base: &str, id: Uuid, layout: &str) -> Value {
-    json!({"type":"button","layout":layout,"title":"Ask again","label":"Ask again",
-        "action":format!("content:request:interaction:follow-{}@{base}/msx/ask-plugin.html",id.simple())})
+fn follow_up_tile(base: &str, id: Uuid, shield: bool, layout: &str) -> Value {
+    let mode = if shield { "shield" } else { "tv" };
+    json!({"type":"button","layout":layout,"color":PLEX_CTA,"icon":"mic","round":true,
+        "title":"Ask again","label":"Ask again",
+        "action":format!("content:request:interaction:follow-{mode}-{}@{base}/msx/ask-plugin.html",id.simple())})
 }
 
-fn no_results(base: &str, id: Uuid, headline: &str, message: &str) -> Value {
+fn no_results(base: &str, id: Uuid, shield: bool, headline: &str, message: &str) -> Value {
     json!({"type":"pages","headline":"Search results","pages":[{"items":[
-        {"type":"space","layout":"0,0,12,3","headline":headline,"text":message},
-        follow_up_tile(base,id,"0,4,4,1")
+        {"type":"space","layout":"0,0,12,3","color":PLEX_PANEL,"round":true,"headline":headline,"text":message},
+        follow_up_tile(base,id,shield,"0,4,4,1")
     ]}]})
 }
 
 fn result_card(base: &str, shield: bool, entry: catalog::CatalogEntry) -> Value {
-    json!({"type":"separate","title":entry.movie.title,
+    let mut item = json!({"type":"separate","color":PLEX_SURFACE,"round":true,"title":entry.movie.title,
         "titleFooter":playback_footer(entry.playback.position_seconds, entry.playback.watched, entry.movie.year),
-        "action":format!("content:{base}/msx/details/{}?player=html5x&shield={shield}",entry.movie.id)})
+        "action":format!("content:{base}/msx/details/{}?player=html5x&shield={shield}",entry.movie.id)});
+    apply_plex_progress(
+        &mut item,
+        entry.playback.position_seconds,
+        entry.playback.duration_seconds,
+        entry.playback.watched,
+    );
+    item
 }
 
 struct Filters {
@@ -397,5 +418,36 @@ impl Filters {
                 .genre
                 .is_none_or(|genre| movie.genres.iter().any(|g| g.eq_ignore_ascii_case(genre)))
             && self.words.iter().all(|word| title.contains(word))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_up_preserves_shield_mode() {
+        let id = Uuid::nil();
+        let shield_tile = follow_up_tile("http://example.test", id, true, "0,0,3,2");
+        let tv_tile = follow_up_tile("http://example.test", id, false, "0,0,3,2");
+        assert!(
+            shield_tile["action"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("follow-shield-{}@", id.simple()))
+        );
+        assert!(
+            tv_tile["action"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("follow-tv-{}@", id.simple()))
+        );
+        let empty = no_results("http://example.test", id, true, "None", "Try again");
+        assert!(
+            empty["pages"][0]["items"][1]["action"]
+                .as_str()
+                .unwrap()
+                .contains("follow-shield-")
+        );
     }
 }

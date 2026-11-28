@@ -57,6 +57,7 @@ fn empty(dir: &Path) -> Result<()> {
 }
 fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
     let live = db
         .prepare("SELECT value->>'file' FROM film_assets,json_each(assets,'$.subtitles')")?
         .query_map([], |r| r.get::<_, String>(0))?
@@ -94,10 +95,10 @@ fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
     let mut art = db
         .prepare(
             "SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_tag')||'.jpg'
-         FROM film_assets WHERE assets->>'jellyfin_tag' IS NOT NULL
+         FROM film_assets WHERE assets->>'jellyfin_id' IS NOT NULL AND assets->>'jellyfin_tag' IS NOT NULL
          UNION ALL
          SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_backdrop_tag')||'-backdrop.jpg'
-         FROM film_assets WHERE assets->>'jellyfin_backdrop_tag' IS NOT NULL",
+         FROM film_assets WHERE assets->>'jellyfin_id' IS NOT NULL AND assets->>'jellyfin_backdrop_tag' IS NOT NULL",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<HashSet<_>>>()?;

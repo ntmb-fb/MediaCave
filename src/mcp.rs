@@ -173,7 +173,10 @@ pub(crate) fn call_tool(
     let recommend = name == "recommend_movies";
     let unwatched_only = filters.unwatched_only.unwrap_or(recommend);
     let query = filters.query.as_deref().unwrap_or_default().to_lowercase();
-    let genre = filters.genre.map(|genre| genre.trim().to_lowercase());
+    let genre = filters
+        .genre
+        .map(|genre| genre.trim().to_lowercase())
+        .filter(|genre| !genre.is_empty());
     let mut entries = catalog::entries(db, profile, None)?;
     entries.retain(|entry| {
         let movie = &entry.movie;
@@ -211,4 +214,29 @@ pub(crate) fn call_tool(
     }
     entries.truncate(limit);
     Ok(json!({"profile": profile, "movies": entries}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_genre_filter_does_not_exclude_movies() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE movies(id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+             CREATE TABLE playback(profile TEXT, movie TEXT, position REAL, duration REAL, watched INTEGER);",
+        )
+        .unwrap();
+        let movie = json!({"id":"moon","title":"Moon","genres":["Science Fiction"]});
+        db.execute("INSERT INTO movies VALUES('moon',?1)", [movie.to_string()])
+            .unwrap();
+
+        for tool in ["search_movies", "recommend_movies"] {
+            for blank in ["", "   "] {
+                let result = call_tool(&db, "household", tool, json!({"genre": blank})).unwrap();
+                assert_eq!(result["movies"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
 }

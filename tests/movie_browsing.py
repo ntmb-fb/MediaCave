@@ -112,8 +112,34 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError("Speech search did not return")
             follow, *hits = results["items"]
             assert follow["title"] == "Ask again"
+            assert f"follow-{'shield' if shield else 'tv'}-{session}@" in follow["action"]
             assert [item["title"] for item in hits] == ["Movie 0001" if shield else "Movie 0002"]
             assert hits[0]["action"].endswith("shield=true" if shield else "shield=false")
+            try:
+                urlopen(Request(url, data=json.dumps({"query": "Find Movie 0003"}).encode(),
+                                headers={"Content-Type": "application/json"}), timeout=5)
+            except HTTPError as error:
+                assert error.code == 409
+            else:
+                raise AssertionError("Expected 409 before follow-up")
+            with urlopen(Request(url + "/follow-up", data=b"{}",
+                                 headers={"Content-Type": "application/json"}), timeout=5) as response:
+                assert response.status == 204
+            with urlopen(Request(url, data=json.dumps({"query": "Find Movie 0003"}).encode(),
+                                 headers={"Content-Type": "application/json"}), timeout=5) as response:
+                assert response.status == 204
+            for attempt in range(100):
+                with urlopen(url, timeout=5) as response:
+                    if response.status == 200:
+                        results2 = json.load(response)
+                        break
+                time.sleep(.03)
+            else:
+                raise AssertionError("Follow-up speech search did not return")
+            follow2, *hits2 = results2["items"]
+            assert f"follow-{'shield' if shield else 'tv'}-{session}@" in follow2["action"]
+            assert [item["title"] for item in hits2] == ["Movie 0003"]
+            assert hits2[0]["action"].endswith("shield=true" if shield else "shield=false")
         for label in ("Movies", "Movies in VLC"):
             listing = get(next(item["data"] for item in menu if item["label"] == label))
             assert "1726" in listing["headline"] and len(listing["items"]) < 672

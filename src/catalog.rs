@@ -100,6 +100,8 @@ pub struct Library {
 pub struct Playback {
     pub position_seconds: f64,
     pub watched: bool,
+    #[serde(skip_serializing)]
+    pub duration_seconds: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -403,7 +405,7 @@ pub fn entries(
     movie_id: Option<&str>,
 ) -> Result<Vec<CatalogEntry>> {
     let mut statement = db.prepare(
-        "SELECT m.metadata, COALESCE(p.position, 0), COALESCE(p.watched, 0)
+        "SELECT m.metadata, COALESCE(p.position, 0), COALESCE(p.watched, 0), p.duration
          FROM movies m LEFT JOIN playback p ON m.id = p.movie AND p.profile = ?1
          WHERE ((?2 IS NULL AND json_extract(m.metadata, '$.series') IS NULL) OR m.id = ?2)",
     )?;
@@ -413,6 +415,7 @@ pub fn entries(
             Playback {
                 position_seconds: row.get(1)?,
                 watched: row.get(2)?,
+                duration_seconds: row.get(3)?,
             },
         ))
     })?;

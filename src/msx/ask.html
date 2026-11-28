@@ -6,13 +6,13 @@
 <meta name="referrer" content="no-referrer">
 <title>Ask MediaCave</title>
 <style>
-:root{color-scheme:dark;font:clamp(20px,3vw,34px)/1.4 system-ui,sans-serif;background:#101814;color:#edf4ee}
+:root{color-scheme:dark;font:clamp(20px,3vw,34px)/1.4 system-ui,sans-serif;background:#111419;color:#edf0f5}
 main{width:85%;max-width:30em;margin:6vh auto}
 h1{font-size:1.75em;margin:0 0 .75em}
-label{display:block;margin-bottom:.35em}p{color:#b9cbbd}
-input,button{font:inherit;color:inherit;border:2px solid #617669;border-radius:.3em;background:#1d2a22;padding:.4em .65em;box-sizing:border-box}
-input{display:block;width:100%}button{margin:.8em .4em 0 0}button:disabled{opacity:.5}
-:focus{outline:3px solid #b4ed9b;outline-offset:4px}
+label{display:block;margin-bottom:.35em}p{color:#a8b2c1}
+input,button{font:inherit;color:inherit;border:2px solid #353e4e;border-radius:.3em;background:#1a1f28;padding:.4em .65em;box-sizing:border-box}
+input{display:block;width:100%}button{margin:.8em .4em 0 0}button#submit{background:#b87600;border-color:#e5a00d;color:#ffffff;font-weight:700}button:disabled{opacity:.5}
+:focus{outline:3px solid #e5a00d;outline-offset:4px}
 </style>
 </head>
 <body>
@@ -58,9 +58,17 @@ input{display:block;width:100%}button{margin:.8em .4em 0 0}button:disabled{opaci
             if (request.status === 204) {
                 status.textContent = phone ? "Search sent. Look at your TV for the result."
                     : "Search sent. Return to Media Station X to see the results.";
-                if (!phone) close.focus();
+                if (phone) {
+                    document.getElementById("query").value = "";
+                    submit.disabled = false;
+                } else {
+                    close.focus();
+                }
             } else {
-                status.textContent = request.status === 404 ? "Open a new search in Media Station X." : request.status === 503 ? "MediaCave is busy. Try again in a moment." : "Enter a title or try a shorter question.";
+                status.textContent = request.status === 404 ? "Open a new search in Media Station X."
+                    : request.status === 409 ? "Select Ask again on the TV before sending another question."
+                    : request.status === 503 ? "MediaCave is busy. Try again in a moment."
+                    : "Enter a title or try a shorter question.";
                 submit.disabled = false;
             }
         };

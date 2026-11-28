@@ -52,6 +52,29 @@ pub(crate) struct Pilot {
 pub(crate) type App = State<Arc<Pilot>>;
 pub(crate) type ApiResult<T> = std::result::Result<T, StatusCode>;
 
+pub(crate) const PLEX_GOLD: &str = "#e5a00d";
+pub(crate) const PLEX_CTA: &str = "#b87600";
+pub(crate) const PLEX_SURFACE: &str = "#151921";
+pub(crate) const PLEX_PANEL: &str = "msx-black-soft";
+pub(crate) const PLEX_MUTED: &str = "#a8b2c1";
+
+pub(crate) fn apply_plex_progress(
+    item: &mut Value,
+    position: f64,
+    duration: Option<f64>,
+    watched: bool,
+) {
+    if watched {
+        item["badge"] = json!(format!("{{ico:{PLEX_SURFACE}:check}}"));
+        item["badgeColor"] = json!(PLEX_GOLD);
+    } else if position >= 1.0
+        && let Some(duration) = duration.filter(|d| d.is_finite() && *d > 0.0)
+    {
+        item["progress"] = json!((position / duration).clamp(0.0, 1.0));
+        item["progressColor"] = json!(PLEX_GOLD);
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Player {
@@ -461,7 +484,16 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
         "icon": "mic",
         "data": format!("request:interaction:{}@{}/msx/ask-plugin.html", if shield {"shield"} else {"tv"}, app.base)
     }));
-    Ok(Json(json!({"headline": "MediaCave", "menu": menu})))
+    let background =
+        tokio::task::block_in_place(|| crate::home::ambient_backdrop(&app, &app.database()));
+    let mut root = json!({
+        "headline": format!("{{ico:{PLEX_GOLD}:play-circle-filled}} {{col:{PLEX_GOLD}}}Media{{col}}Cave"),
+        "menu": menu
+    });
+    if let Some(bg) = background {
+        root["background"] = json!(bg);
+    }
+    Ok(Json(root))
 }
 
 async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> Json<Value> {
@@ -475,9 +507,11 @@ async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> J
     ]
     .into_iter()
     .map(|sort| {
+        let active = sort == query.sort;
         json!({
             "title": sort.option().1,
-            "icon": if sort == query.sort { "check" } else { "sort" },
+            "icon": if active { "check" } else { "sort" },
+            "color": if active { PLEX_CTA } else { PLEX_SURFACE },
             "action": format!("content:{}", query.movie_list_url(&app.base, sort)),
         })
     })
@@ -491,7 +525,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
         let mut display = BTreeMap::new();
         if app.film.is_some() {
-            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
+            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}', coalesce(json_extract(assets, '$.backdrop'), CASE WHEN json_extract(assets,'$.jellyfin_backdrop_tag') IS NOT NULL THEN 'backdrop.jpg' END) FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -499,6 +533,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                         (
                             r.get::<_, Option<String>>(1)?.map(PathBuf::from),
                             r.get::<_, bool>(2)?,
+                            r.get::<_, Option<String>>(3)?.map(PathBuf::from),
                         ),
                     ))
                 })
@@ -511,7 +546,11 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         for (id, files) in &app.library.movies {
             display.insert(
                 id.clone(),
-                (files.poster.clone(), !files.subtitles.is_empty()),
+                (
+                    files.poster.clone(),
+                    !files.subtitles.is_empty(),
+                    files.backdrop.clone(),
+                ),
             );
         }
         const RANGE_SIZE: usize = 120;
@@ -555,6 +594,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
                 "title": "Sort movies",
                 "titleFooter": query.sort.option().1,
                 "icon": "sort",
+                "color": PLEX_PANEL,
                 "action": format!("content:{}/msx/movie-sort.json?player={}&all={}&sort={}", app.base, query.navigation(), query.all, query.sort.option().0),
             })
         };
@@ -600,10 +640,27 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             } else {
                 item["icon"] = json!("movie");
             }
+            apply_plex_progress(
+                &mut item,
+                entry.playback.position_seconds,
+                entry.playback.duration_seconds,
+                entry.playback.watched,
+            );
             item
         }).collect();
         let mut posters = grid_page(&title, items, movies_per_page);
         posters["template"]["imageFiller"] = json!("fit");
+        if let Some(bg) = visible.iter().find_map(|entry| {
+            let d = display.get(&entry.movie.id)?;
+            d.2.as_ref()
+                .map(|p| asset_url(&app, "backdrop", &entry.movie.id, p))
+                .or_else(|| {
+                    d.0.as_ref()
+                        .map(|p| asset_url(&app, "poster", &entry.movie.id, p))
+                })
+        }) {
+            posters["background"] = json!(bg);
+        }
         if total > 1 {
             posters["options"] = page("Movie options", vec![sort_tile()]);
         }
@@ -708,7 +765,13 @@ pub(crate) fn page(title: &str, items: Vec<Value>) -> Value {
     json!({
         "type": "pages",
         "headline": title,
-        "template": { "type": "separate", "layout": "0,0,3,2", "imageFiller": "cover" },
+        "template": {
+            "type": "separate",
+            "layout": "0,0,3,2",
+            "imageFiller": "cover",
+            "color": PLEX_SURFACE,
+            "round": true
+        },
         "items": items
     })
 }
@@ -742,7 +805,7 @@ async fn play(
         let file_url = asset_url(&app, "movie", &id, &movie_file.video);
         if query.player == Player::Vlc {
             let mut extra = json!({
-                "title": title, "position": (position * 1000.0).round() as i32,
+                "title": title, "position": (position.max(0.0) * 1000.0).round().min(f64::from(i32::MAX)) as i32,
                 "from_start": position == 0.0, "return_result": true
             });
             let mut result_path = format!("/msx/vlc-result/{id}/{session}");
@@ -999,7 +1062,7 @@ async fn progress(
                 let ended = data.ended || position >= duration;
                 if ended && is_episode(&db, &id)? {
                     db.execute(
-                        "UPDATE playback SET watched=1,position=0,duration=?1,session='ended:'||session
+                        "UPDATE playback SET watched=1,position=0,duration=?1,last_played=cast(unixepoch('subsec') * 1000 AS INTEGER),session='ended:'||session
                          WHERE profile=?2 AND movie=?3 AND session=?4",
                         rusqlite::params![duration, app.profile, id, session],
                     ).map_err(internal)?;

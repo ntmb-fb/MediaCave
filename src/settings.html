@@ -154,6 +154,7 @@ el('aiProvider').onchange=()=>{
 };
 el('aiSettings').onsubmit=async event=>{
  event.preventDefault();
+ el('aiStatus').textContent='';
  el('saveAi').disabled=true;
  el('aiProvider').disabled=true;
  try{
@@ -173,19 +174,23 @@ function displayConnection(data){
  el('mcpStatus').textContent=data.mcp_enabled?'MCP access enabled':'MCP access disabled';
 }
 async function saveConnection(disconnect){
+ el('saveConnection').disabled=true;el('disconnect').disabled=true;
  try{
  const data=await call('save_jellyfin',{revision:connections.revision,url:disconnect?'':el('serverUrl').value,api_key:disconnect?null:el('apiKey').value||null});
  displayConnection(data);el('connectionStatus').textContent=disconnect?'Disconnected.':'Saved. The movie importer will use this connection.';
  }catch(e){el('connectionStatus').textContent=e.message;}
+ finally{el('saveConnection').disabled=false;el('disconnect').disabled=false;}
 }
 el('jellyfin').onsubmit=e=>{e.preventDefault();saveConnection(false);};
 el('disconnect').onclick=()=>saveConnection(true);
 async function saveMcp(disable){
+ el('saveMcp').disabled=true;el('disableMcp').disabled=true;
  try{
  const data=await call('save_mcp_access',{revision:connections.mcp_revision,token:disable?'':el('mcpToken').value});
  connections.mcp_revision=data.mcp_revision;el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;
  el('mcpStatus').textContent=data.mcp_enabled?'Saved. Use this token in your MCP client.':'MCP access disabled';
  }catch(e){el('mcpStatus').textContent=e.message;}
+ finally{el('saveMcp').disabled=false;el('disableMcp').disabled=false;}
 }
 el('mcpAccess').onsubmit=e=>{e.preventDefault();saveMcp(false);};el('disableMcp').onclick=()=>saveMcp(true);
 call('get_connections').then(displayConnection).catch(message);

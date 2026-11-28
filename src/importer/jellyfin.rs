@@ -185,7 +185,14 @@ pub fn library(cache: &Path, info: ConnectionInfo) -> Result<HashMap<String, Opt
     let mut matches = HashMap::new();
     if file.is_file() {
         let movies: Vec<Movie> =
-            serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
+            match serde_json::from_reader(std::io::BufReader::new(fs::File::open(&file)?)) {
+                Ok(movies) => movies,
+                Err(error) => {
+                    eprintln!("Corrupt Jellyfin catalog cache: {error}");
+                    let _ = fs::remove_file(&file);
+                    return Ok(HashMap::new());
+                }
+            };
         for movie in movies {
             let movie = Arc::new(movie);
             for path in &movie.paths {

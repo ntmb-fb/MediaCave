@@ -30,8 +30,13 @@
         request.onload = function () {
             if (active !== id) return;
             if (request.status === 200) {
-                active = null;
-                TVXInteractionPlugin.showContent(JSON.parse(request.responseText));
+                try {
+                    var content = JSON.parse(request.responseText);
+                    active = null;
+                    TVXInteractionPlugin.showContent(content);
+                } catch (e) {
+                    retry();
+                }
             } else if (request.status === 404) {
                 active = null;
             } else {
@@ -51,26 +56,40 @@
                     type: "pages",
                     headline: "Ask MediaCave",
                     pages: [{items: [
-                        {type: "button", layout: "0,1,5,1", label: "Speak or type", action: "link:" + keyboard},
-                        {type: "space", layout: "0,2,7,2", text: "Use the microphone on the TV keyboard or type your question. Select Search, then return here for the answer."},
-                        {type: "space", layout: "8,0,4,4", imageFiller: "fit", image: location.origin + "/msx/ask-qr/" + id},
-                        {type: "space", layout: "8,4,4,1", headline: "Use your phone", text: "Scan to ask from your phone."}
+                        {type: "button", layout: "0,1,5,1", color: "#b87600", icon: "mic", round: true, label: "Speak or type", action: "link:" + keyboard},
+                        {type: "space", layout: "0,2,7,2", color: "msx-black-soft", round: true, text: "Use the microphone on the TV keyboard or type your question. Select Search, then return here for the answer."},
+                        {type: "space", layout: "8,0,4,4", color: "#151921", round: true, imageFiller: "fit", image: location.origin + "/msx/ask-qr/" + id},
+                        {type: "space", layout: "8,4,4,1", color: "msx-black-soft", round: true, headline: "Use your phone", text: "Scan to ask from your phone."}
                     ]}]
                 });
                 waitForSearch(id);
             }
-            var follow = /^follow-([a-f0-9]{32})$/.exec(dataId);
+            var follow = /^follow-(shield|tv)-([a-f0-9]{32})$/.exec(dataId);
             if (follow) {
-                post("/msx/ask-session/" + follow[1] + "/follow-up", {}, function (request) {
-                    if (request.status === 204) openKeyboard(follow[1]);
-                    else callback({type:"pages",headline:"Search expired",items:[
-                        {title:"Start a new search",action:"content:request:interaction:new@" + location.origin + "/msx/ask-plugin.html"}
-                    ]});
+                var mode = follow[1];
+                var token = follow[2];
+                post("/msx/ask-session/" + token + "/follow-up", {}, function (request) {
+                    if (request.status === 204) openKeyboard(token);
+                    else callback({
+                        type: "pages",
+                        headline: "Search expired",
+                        pages: [{items: [
+                            {type: "space", layout: "0,0,12,2", color: "msx-black-soft", round: true, text: "This Ask MediaCave session has expired."},
+                            {type: "button", layout: "0,2,5,1", color: "#b87600", icon: "mic", round: true, label: "Start a new search", action: "content:request:interaction:" + mode + "@" + location.origin + "/msx/ask-plugin.html"}
+                        ]}]
+                    });
                 });
             } else {
                 post("/msx/ask-session", {shield: dataId === "shield"}, function (request) {
-                    if (request.status === 200) openKeyboard(JSON.parse(request.responseText).id);
-                    else callback(null);
+                    if (request.status === 200) {
+                        try {
+                            openKeyboard(JSON.parse(request.responseText).id);
+                        } catch (e) {
+                            callback(null);
+                        }
+                    } else {
+                        callback(null);
+                    }
                 });
             }
         };
