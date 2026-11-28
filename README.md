@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.8`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.9`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.

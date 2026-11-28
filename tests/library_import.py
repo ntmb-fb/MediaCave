@@ -25,7 +25,7 @@ class Jellyfin(BaseHTTPRequestHandler):
     poster_reads = 0
 
     def do_GET(self):
-        if self.headers.get("X-Emby-Token") != "fixture-key":
+        if self.headers.get("Authorization") != 'MediaBrowser Token="fixture%2Dkey"':
             return self.send_error(401)
         url = urlsplit(self.path)
         if self.offline:

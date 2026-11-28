@@ -1,5 +1,6 @@
 use super::digest;
 use anyhow::{Context, Result, ensure};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -55,10 +56,11 @@ impl Client {
         Ok(Some(Self { url, key, agent }))
     }
     fn get(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let key = utf8_percent_encode(&self.key, NON_ALPHANUMERIC);
         let mut response = self
             .agent
             .get(format!("{}{path}", self.url))
-            .header("X-Emby-Token", &self.key)
+            .header("Authorization", format!(r#"MediaBrowser Token="{key}""#))
             .call()?;
         ensure!(response.status().is_success(), "Jellyfin request failed");
         Ok(response
