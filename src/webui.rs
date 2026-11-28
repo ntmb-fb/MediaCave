@@ -30,6 +30,8 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
         .route("/tv/api/progress/{id}", post(progress))
         .route("/tv/api/watched/{kind}/{id}", post(watched))
         .route("/tv/api/fetch-subtitles/{id}", post(fetch_subtitles))
+        .route("/tv/api/fetch-tmdb/{id}", post(fetch_tmdb_movie))
+        .route("/tv/api/shows/{id}/fetch-tmdb", post(fetch_tmdb_show))
         .route("/tv/api/ask", post(ask))
         .route("/tv/api/photos", get(photos))
         .route("/tv/api/home-videos", get(home_videos))
@@ -636,6 +638,46 @@ async fn fetch_subtitles(State(app): App, Path(id): Path<String>) -> ApiResult<J
             "fetched": fetched,
             "subtitles": subtitles,
         })))
+    })
+}
+
+fn tmdb_fetch_response(outcome: crate::importer::tmdb::TmdbFetchOutcome) -> Value {
+    use crate::importer::tmdb::TmdbFetchOutcome;
+    match outcome {
+        TmdbFetchOutcome::NoApiKey => json!({
+            "status": "no_key",
+            "message": "Add a TMDB API key in Settings to fetch info and posters.",
+            "tmdb_id": null,
+        }),
+        TmdbFetchOutcome::NotFound => json!({
+            "status": "not_found",
+            "message": "No matching entry was found on TMDB.",
+            "tmdb_id": null,
+        }),
+        TmdbFetchOutcome::Error(err) => json!({
+            "status": "error",
+            "message": format!("TMDB request failed: {err}"),
+            "tmdb_id": null,
+        }),
+        TmdbFetchOutcome::Saved { tmdb_id, title } => json!({
+            "status": "saved",
+            "message": format!("Fetched TMDB info for {title}."),
+            "tmdb_id": tmdb_id,
+        }),
+    }
+}
+
+async fn fetch_tmdb_movie(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let outcome = crate::importer::tmdb::fetch_movie_now(&app, &id)?;
+        Ok(Json(tmdb_fetch_response(outcome)))
+    })
+}
+
+async fn fetch_tmdb_show(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let outcome = crate::importer::tmdb::fetch_show_now(&app, &id)?;
+        Ok(Json(tmdb_fetch_response(outcome)))
     })
 }
 

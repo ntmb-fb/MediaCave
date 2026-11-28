@@ -1,7 +1,11 @@
 use std::{
     net::SocketAddr,
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -334,6 +338,14 @@ pub async fn serve(
             "/msx/fetch-subtitles/{id}",
             post(crate::subtitles_fetch::fetch_for_movie),
         )
+        .route(
+            "/msx/fetch-tmdb/{id}",
+            post(crate::details::fetch_tmdb_movie),
+        )
+        .route(
+            "/msx/show/{id}/fetch-tmdb",
+            post(crate::details::fetch_tmdb_show),
+        )
         .route("/msx/details/{id}", get(crate::details::video))
         .route("/msx/media-info/{id}", get(crate::details::media_info))
         .route("/msx/show/{show}/details", get(crate::details::show))
@@ -368,7 +380,9 @@ pub async fn serve(
         .route("/media/thumbnail/{album}/{file}", get(thumbnail_file))
         .merge(crate::webui::routes())
         .layer(cors)
-        .merge(crate::settings::routes())
+        .merge(crate::settings::routes());
+    let shutdown_app = app.clone();
+    let routes = routes
         .layer(middleware::from_fn_with_state(app.clone(), guard_host))
         .with_state(app);
 
@@ -376,8 +390,42 @@ pub async fn serve(
         "Pilot listening on {}. MSX Start Parameter: {base}/msx/start.json",
         listener.local_addr()?
     );
-    axum::serve(listener, routes).await?;
+    axum::serve(listener, routes)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    let _ = shutdown_app
+        .database()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     Ok(())
+}
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_shutdown_signal(_: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+async fn shutdown_signal() {
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_shutdown_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_shutdown_signal as *const () as libc::sighandler_t,
+        );
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = std::thread::Builder::new()
+        .name("shutdown-watch".into())
+        .spawn(move || {
+            while !SHUTDOWN.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = tx.send(());
+        });
+    let _ = rx.await;
 }
 
 fn normalize_authority(host: &str, default_port: u16) -> Option<String> {

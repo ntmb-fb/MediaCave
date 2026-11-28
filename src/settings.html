@@ -12,6 +12,7 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <header>MediaCave</header>
 <main>
 <h1>Library settings</h1>
+<article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
 <article>
 <form id="gridDisplay"><h2>Items per page</h2>
 <div class="bar"><label for="moviesPerPage">Movies</label><select id="moviesPerPage" name="movies" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
@@ -25,7 +26,7 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <form id="tmdb"><h2>TMDB</h2>
 <p>Fill missing movie and TV show posters, backdrops, and metadata from TMDB.</p>
 <label for="tmdbKey">TMDB API key or Read Access Token</label><div class="bar"><input id="tmdbKey" type="password" maxlength="4096" autocomplete="off"></div>
-<div class="bar"><button id="saveTmdb" class="primary" disabled>Save TMDB</button><button id="disconnectTmdb" type="button" hidden>Disconnect</button><small id="tmdbStatus" role="status"></small></div>
+<div class="bar"><button id="saveTmdb" class="primary" disabled>Save TMDB</button><button id="fetchTmdbNow" type="button" hidden>Fetch info &amp; posters now</button><button id="disconnectTmdb" type="button" hidden>Disconnect</button><small id="tmdbStatus" role="status"></small></div>
 </form></article>
 <article style="margin-top: 16px">
 <form id="subtitles"><h2>Subtitles</h2>
@@ -253,8 +254,10 @@ el('renewLgNow').onclick=async()=>{
 call('get_lg_devmode').then(showLgDev).catch(error=>{el('lgDevStatus').textContent=error.message;});
 function displayConnection(data){
  connections=data;
+ el('stateWarning').hidden=data.state_persistent!==false;
  el('tmdbKey').value='';
  el('tmdbKey').placeholder=data.tmdb_has_key?'Saved key':'Enter your TMDB API key or v4 token';
+ el('fetchTmdbNow').hidden=!data.tmdb_has_key;
  el('disconnectTmdb').hidden=!data.tmdb_has_key;
  el('saveTmdb').disabled=false;
  if(data.tmdb_has_key){
@@ -272,16 +275,39 @@ function displayConnection(data){
  el('mcpStatus').textContent=data.mcp_enabled?'MCP access enabled':'MCP access disabled';
 }
 async function saveTmdb(disconnect){
- el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;
+ if(!disconnect&&connections.tmdb_has_key&&!el('tmdbKey').value.trim()){
+  el('tmdbStatus').textContent='Key is already saved. Enter a new key to replace it, or click Disconnect.';
+  return;
+ }
+ el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;el('fetchTmdbNow').disabled=true;
  try{
   const data=await call('save_tmdb',{revision:connections.tmdb_revision,api_key:disconnect?'':el('tmdbKey').value});
   displayConnection(data);
-  el('tmdbStatus').textContent=disconnect?'Disconnected.':(data.tmdb_has_key?'Saved. TMDB lookup runs on next scan.':'Not connected');
+  el('tmdbStatus').textContent=disconnect?'Disconnected.':(data.tmdb_has_key?'Saved. Fetching info & posters in the background…':'Not connected');
  }catch(e){el('tmdbStatus').textContent=e.message;}
- finally{el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;}
+ finally{el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;el('fetchTmdbNow').disabled=false;}
 }
 el('tmdb').onsubmit=e=>{e.preventDefault();saveTmdb(false);};
 el('disconnectTmdb').onclick=()=>saveTmdb(true);
+el('fetchTmdbNow').onclick=async()=>{
+ el('fetchTmdbNow').disabled=true;el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;
+ el('tmdbStatus').textContent='Fetching media info & posters from TMDB…';
+ try{
+  const data=await call('fetch_tmdb_now',{});
+  displayConnection(data);
+  el('tmdbStatus').textContent='Fetching media info & posters from TMDB… ('+data.tmdb_matched+' of '+data.movies_total+' matched)';
+  let polls=0;
+  const iv=setInterval(async()=>{
+   polls++;
+   try{
+    const next=await call('get_connections',{});
+    displayConnection(next);
+    if((next.movies_total>0&&next.tmdb_matched>=next.movies_total)||polls>=8){clearInterval(iv);}
+   }catch(_e){clearInterval(iv);}
+  },2000);
+ }catch(e){el('tmdbStatus').textContent=e.message;}
+ finally{el('fetchTmdbNow').disabled=false;el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;}
+};
 async function saveSubtitles(clear){
  el('saveSubtitles').disabled=true;el('clearSubtitles').disabled=true;
  try{

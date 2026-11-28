@@ -169,6 +169,25 @@ fn check_origin(app: &Pilot, headers: &HeaderMap) -> Result<(), StatusCode> {
     Ok(())
 }
 
+fn state_is_persistent(db_path: &std::path::Path) -> bool {
+    if !std::path::Path::new("/.dockerenv").exists() {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let (Ok(dir_meta), Ok(root_meta)) = (std::fs::metadata(dir), std::fs::metadata("/")) else {
+        return true;
+    };
+    dir_meta.dev() != root_meta.dev()
+}
+
+fn checkpoint_wal(db: &Connection) {
+    let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+}
+
 async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, StatusCode> {
     if !args.is_object() {
         return Ok(json!({"error":"Invalid library settings operation or arguments."}));
@@ -202,6 +221,7 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
             }
             let result = grid_display(&tx)?;
             tx.commit()?;
+            checkpoint_wal(&db);
             return Ok(result);
         }
         if method == "get_grid_display" {
@@ -217,6 +237,7 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
                 if let Some(workers) = result["preview_workers"].as_u64() {
                     crate::personal::set_preview_workers(workers as usize);
                 }
+                checkpoint_wal(&db);
                 crate::importer::notify_settings_changed();
             }
             return Ok(result);
@@ -225,37 +246,81 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
             return Ok(crate::assistant::status(&db)?);
         }
         if method == "save_ai_connection" {
-            return Ok(crate::assistant::save(&mut db, args)
-                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+            let result = crate::assistant::save(&mut db, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+            }
+            return Ok(result);
         }
         if method == "get_connections" {
-            return Ok(crate::connections::status(&db)?);
+            let mut result = crate::connections::status(&db)?;
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert(
+                    "state_persistent".into(),
+                    json!(state_is_persistent(&app.db_path)),
+                );
+            }
+            return Ok(result);
+        }
+        if method == "fetch_tmdb_now" {
+            let mut result = crate::connections::trigger_tmdb_refresh(&mut db)
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+                crate::importer::notify_settings_changed();
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert(
+                        "state_persistent".into(),
+                        json!(state_is_persistent(&app.db_path)),
+                    );
+                }
+            }
+            return Ok(result);
         }
         if method == "get_lg_devmode" {
             return Ok(crate::lg_devmode::status(&db)?);
         }
         if method == "save_lg_devmode" {
-            return Ok(crate::lg_devmode::save(&mut db, args)
-                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+            let result = crate::lg_devmode::save(&mut db, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+            }
+            return Ok(result);
         }
         if method == "renew_lg_devmode_now" {
-            return Ok(crate::lg_devmode::renew_now(&db)
-                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+            let result = crate::lg_devmode::renew_now(&db)
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+            }
+            return Ok(result);
         }
         if matches!(
             method.as_str(),
             "save_tmdb" | "save_subtitles_providers" | "save_mcp_access"
         ) {
-            let result = crate::connections::update(&mut db, &method, args)
+            let mut result = crate::connections::update(&mut db, &method, args)
                 .unwrap_or_else(|e| json!({"error":e.to_string()}));
-            if method == "save_tmdb" && result.get("error").is_none() {
-                crate::importer::notify_settings_changed();
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+                if method == "save_tmdb" {
+                    crate::importer::notify_settings_changed();
+                }
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert(
+                        "state_persistent".into(),
+                        json!(state_is_persistent(&app.db_path)),
+                    );
+                }
             }
             return Ok(result);
         }
         let result = crate::importer::policy::execute(&mut db, &roots, &method, &args)
             .unwrap_or_else(|err| json!({"error":err.to_string()}));
         if method == SET && result.get("error").is_none() {
+            checkpoint_wal(&db);
             crate::importer::notify_settings_changed();
         }
         Ok::<_, anyhow::Error>(result)

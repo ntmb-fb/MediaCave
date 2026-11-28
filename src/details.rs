@@ -158,7 +158,10 @@ fn assign_button_layouts(buttons: &mut [Value]) {
         2 => &["0,5,6,1", "6,5,6,1"],
         3 => &["0,5,4,1", "4,5,4,1", "8,5,4,1"],
         4 => &["0,5,3,1", "3,5,3,1", "6,5,3,1", "9,5,3,1"],
-        _ => &["0,5,3,1", "3,5,2,1", "5,5,2,1", "7,5,2,1", "9,5,3,1"],
+        5 => &["0,5,3,1", "3,5,2,1", "5,5,2,1", "7,5,2,1", "9,5,3,1"],
+        _ => &[
+            "0,5,2,1", "2,5,2,1", "4,5,2,1", "6,5,2,1", "8,5,2,1", "10,5,2,1",
+        ],
     };
     for (button, layout) in buttons.iter_mut().zip(layouts) {
         button["layout"] = json!(layout);
@@ -253,6 +256,18 @@ pub(crate) async fn video(
                 false,
             ));
         }
+        if !files.series
+            && !app.library.movies.contains_key(&id)
+            && (files.tmdb_id.is_none() || files.poster.is_none())
+        {
+            buttons.push(button(
+                "Fetch TMDB info",
+                format!("execute:{}/msx/fetch-tmdb/{id}", app.base),
+                "9,5,3,1",
+                "image",
+                false,
+            ));
+        }
         assign_button_layouts(&mut buttons);
         let poster_url = files
             .poster
@@ -313,27 +328,56 @@ pub(crate) async fn show(
             true,
         );
         seasons_btn["focus"] = json!(true);
-        Ok(Json(overview(
-            &info,
-            image.clone(),
-            image,
-            "",
-            vec![
-                seasons_btn,
-                button(
-                    watched_label(all_watched),
-                    watched_action(&app.base, &format!("show/{id}"), all_watched, None),
-                    "6,5,6,1",
-                    if all_watched {
-                        "visibility-off"
-                    } else {
-                        "check-circle"
-                    },
-                    false,
-                ),
-            ],
-        )))
+        let mut buttons = vec![
+            seasons_btn,
+            button(
+                watched_label(all_watched),
+                watched_action(&app.base, &format!("show/{id}"), all_watched, None),
+                "6,5,6,1",
+                if all_watched {
+                    "visibility-off"
+                } else {
+                    "check-circle"
+                },
+                false,
+            ),
+            button(
+                "Fetch TMDB info",
+                format!("execute:{}/msx/show/{id}/fetch-tmdb", app.base),
+                "8,5,4,1",
+                "image",
+                false,
+            ),
+        ];
+        assign_button_layouts(&mut buttons);
+        Ok(Json(overview(&info, image.clone(), image, "", buttons)))
     })
+}
+
+fn tmdb_msx_action(outcome: tmdb::TmdbFetchOutcome) -> Json<Value> {
+    let action = match outcome {
+        tmdb::TmdbFetchOutcome::NoApiKey => {
+            "info:Add a TMDB API key in Settings to fetch info and posters.".to_owned()
+        }
+        tmdb::TmdbFetchOutcome::NotFound => "info:No matching entry was found on TMDB.".to_owned(),
+        tmdb::TmdbFetchOutcome::Error(err) => format!("info:TMDB request failed: {err}"),
+        tmdb::TmdbFetchOutcome::Saved { .. } => "reload:content".to_owned(),
+    };
+    crate::tv::msx_action(json!({ "action": action }))
+}
+
+pub(crate) async fn fetch_tmdb_movie(
+    State(app): App,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_movie_now(&app, &id)?)))
+}
+
+pub(crate) async fn fetch_tmdb_show(
+    State(app): App,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_show_now(&app, &id)?)))
 }
 
 pub(crate) async fn show_poster(

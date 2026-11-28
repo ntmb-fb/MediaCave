@@ -1,5 +1,7 @@
 use super::digest;
+use crate::tv::{ApiResult, Pilot, internal};
 use anyhow::{Result, bail, ensure};
+use axum::http::StatusCode;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -383,6 +385,44 @@ pub fn lookup_movie(
     result
 }
 
+fn search_show(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<TmdbShow>> {
+    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
+    let data = get_json(
+        &format!("/search/tv?query={enc}&include_adult=false"),
+        api_key,
+    )?;
+    let results = data["results"].as_array().cloned().unwrap_or_default();
+    let Some(best) = pick_best(&results, query, year, "first_air_date", "name") else {
+        return Ok(None);
+    };
+    let Some(id) = best["id"].as_u64() else {
+        return Ok(None);
+    };
+    let mut info = json!({});
+    if let Some(name) = best["name"].as_str().filter(|s| !s.is_empty()) {
+        info["title"] = json!(name);
+    }
+    if let Some(overview) = best["overview"].as_str().filter(|s| !s.is_empty()) {
+        info["overview"] = json!(overview);
+    }
+    if let Some(y) = best["first_air_date"]
+        .as_str()
+        .and_then(|d| d.get(..4))
+        .and_then(|y| y.parse::<u16>().ok())
+    {
+        info["year"] = json!(y);
+    }
+    let poster_path = best["poster_path"]
+        .as_str()
+        .filter(|p| valid_image_path(p))
+        .map(str::to_owned);
+    Ok(Some(TmdbShow {
+        tmdb_id: id,
+        poster_path,
+        info,
+    }))
+}
+
 pub fn lookup_show(db: &Connection, api_key: &str, show_title: &str) -> Option<TmdbShow> {
     if api_key.is_empty() {
         return None;
@@ -399,47 +439,16 @@ pub fn lookup_show(db: &Connection, api_key: &str, show_title: &str) -> Option<T
     if let Some(cached) = read_cache::<TmdbShow>(db, &cache_key, "tv") {
         return cached;
     }
-    let enc = utf8_percent_encode(&query, NON_ALPHANUMERIC).to_string();
-    let result = match get_json(
-        &format!("/search/tv?query={enc}&include_adult=false"),
-        api_key,
-    ) {
-        Ok(data) => {
-            let results = data["results"].as_array().cloned().unwrap_or_default();
-            if let Some(best) = pick_best(&results, &query, year, "first_air_date", "name")
-                && let Some(id) = best["id"].as_u64()
+    let result = match search_show(api_key, &query, year) {
+        Ok(show) => {
+            if let Some(ref s) = show
+                && let Ok(payload) = serde_json::to_string(s)
             {
-                let mut info = json!({});
-                if let Some(name) = best["name"].as_str().filter(|s| !s.is_empty()) {
-                    info["title"] = json!(name);
-                }
-                if let Some(overview) = best["overview"].as_str().filter(|s| !s.is_empty()) {
-                    info["overview"] = json!(overview);
-                }
-                if let Some(y) = best["first_air_date"]
-                    .as_str()
-                    .and_then(|d| d.get(..4))
-                    .and_then(|y| y.parse::<u16>().ok())
-                {
-                    info["year"] = json!(y);
-                }
-                let poster_path = best["poster_path"]
-                    .as_str()
-                    .filter(|p| valid_image_path(p))
-                    .map(str::to_owned);
-                let show = TmdbShow {
-                    tmdb_id: id,
-                    poster_path,
-                    info,
-                };
-                if let Ok(payload) = serde_json::to_string(&show) {
-                    write_cache(db, &cache_key, "tv", Some(id), Some(&payload));
-                }
-                Some(show)
-            } else {
+                write_cache(db, &cache_key, "tv", Some(s.tmdb_id), Some(&payload));
+            } else if show.is_none() {
                 write_cache(db, &cache_key, "tv", None, None);
-                None
             }
+            show
         }
         Err(error) => {
             eprintln!("TMDB TV lookup unavailable for {query}: {error}");
@@ -448,6 +457,216 @@ pub fn lookup_show(db: &Connection, api_key: &str, show_title: &str) -> Option<T
     };
     thread::sleep(Duration::from_millis(40));
     result
+}
+
+pub(crate) enum TmdbFetchOutcome {
+    NoApiKey,
+    NotFound,
+    Error(String),
+    Saved { tmdb_id: u64, title: String },
+}
+
+fn resolve_movie_nfo(film_root: Option<&Path>, video_rel: &Path) -> Option<String> {
+    let root = film_root?;
+    let resolved_video = super::resolve(root, video_rel).ok()?;
+    let dir = resolved_video.parent()?;
+    let stem_lower = resolved_video.file_stem()?.to_str()?.to_lowercase();
+    let exact_name = format!("{stem_lower}.nfo");
+    let mut fallback = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name == exact_name {
+            return super::metadata::nfo(&entry.path());
+        }
+        if name == "movie.nfo" {
+            fallback = Some(entry.path());
+        }
+    }
+    fallback.and_then(|p| super::metadata::nfo(&p))
+}
+
+pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutcome> {
+    if id.starts_with("personal-") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (tmdb_key, raw_assets) = {
+        let db = app.database();
+        let (tmdb_key, _) = crate::connections::tmdb_config(&db).map_err(internal)?;
+        let raw_assets: String = db
+            .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        (tmdb_key, raw_assets)
+    };
+    if tmdb_key.is_empty() {
+        return Ok(TmdbFetchOutcome::NoApiKey);
+    }
+    let assets: Value = serde_json::from_str(&raw_assets).map_err(internal)?;
+    if assets["series"] == true {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let video_rel_str = assets["video"]
+        .as_str()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let video_path = Path::new(video_rel_str);
+    let nfo = resolve_movie_nfo(app.film.as_deref(), video_path);
+    let doc = nfo
+        .as_deref()
+        .and_then(|n| roxmltree::Document::parse(n).ok());
+    let local_meta = super::metadata::metadata(video_path, doc.as_ref(), id, None);
+    let fallback_dir = video_path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    let (query, year) = parse_query(
+        local_meta["title"].as_str().unwrap_or_default(),
+        local_meta["year"].as_u64().map(|y| y as u16),
+        fallback_dir,
+    );
+    if query.is_empty() {
+        return Ok(TmdbFetchOutcome::NotFound);
+    }
+    let cache_key = format!(
+        "movie:{}:{}",
+        query.to_ascii_lowercase(),
+        year.map_or_else(String::new, |y| y.to_string())
+    );
+    let hit = match search_movie(&tmdb_key, &query, year) {
+        Ok(movie) => movie,
+        Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+    };
+
+    let mut db = app.database();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    if let Some(ref m) = hit {
+        if let Ok(payload) = serde_json::to_string(m) {
+            write_cache(&tx, &cache_key, "movie", Some(m.tmdb_id), Some(&payload));
+        }
+        let details = super::metadata::metadata(video_path, doc.as_ref(), id, Some(&m.info));
+        let cur_assets_raw: String = tx
+            .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .map_err(internal)?;
+        let mut cur_assets: Value = serde_json::from_str(&cur_assets_raw).map_err(internal)?;
+        cur_assets["tmdb_id"] = json!(m.tmdb_id);
+        if let Some(imdb) = &m.imdb_id {
+            cur_assets["imdb_id"] = json!(imdb);
+        }
+        if cur_assets.get("poster").is_none_or(Value::is_null) {
+            if let Some(p) = &m.poster_path {
+                cur_assets["tmdb_poster"] = json!(p);
+            } else if let Some(obj) = cur_assets.as_object_mut() {
+                obj.remove("tmdb_poster");
+            }
+        }
+        if cur_assets.get("backdrop").is_none_or(Value::is_null) {
+            if let Some(b) = &m.backdrop_path {
+                cur_assets["tmdb_backdrop"] = json!(b);
+            } else if let Some(obj) = cur_assets.as_object_mut() {
+                obj.remove("tmdb_backdrop");
+            }
+        }
+        tx.execute(
+            "UPDATE movies SET metadata=?1 WHERE id=?2",
+            params![details.to_string(), id],
+        )
+        .map_err(internal)?;
+        tx.execute(
+            "UPDATE film_assets SET assets=?1 WHERE id=?2",
+            params![cur_assets.to_string(), id],
+        )
+        .map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        Ok(TmdbFetchOutcome::Saved {
+            tmdb_id: m.tmdb_id,
+            title: details["title"].as_str().unwrap_or(&query).to_owned(),
+        })
+    } else {
+        write_cache(&tx, &cache_key, "movie", None, None);
+        tx.commit().map_err(internal)?;
+        Ok(TmdbFetchOutcome::NotFound)
+    }
+}
+
+pub(crate) fn fetch_show_now(app: &Pilot, show_id: &str) -> ApiResult<TmdbFetchOutcome> {
+    let (tmdb_key, meta_json, poster_col) = {
+        let db = app.database();
+        let (tmdb_key, _) = crate::connections::tmdb_config(&db).map_err(internal)?;
+        let row: (String, Option<String>) = db
+            .query_row(
+                "SELECT metadata, poster FROM shows WHERE id=?1",
+                [show_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        (tmdb_key, row.0, row.1)
+    };
+    if tmdb_key.is_empty() {
+        return Ok(TmdbFetchOutcome::NoApiKey);
+    }
+    let mut meta: Value = serde_json::from_str(&meta_json).map_err(internal)?;
+    let raw_title = meta["title"].as_str().unwrap_or(show_id).to_owned();
+    let (query, year) = parse_query(&raw_title, None, None);
+    if query.is_empty() {
+        return Ok(TmdbFetchOutcome::NotFound);
+    }
+    let cache_key = format!(
+        "tv:{}:{}",
+        query.to_ascii_lowercase(),
+        year.map_or_else(String::new, |y| y.to_string())
+    );
+    let hit = match search_show(&tmdb_key, &query, year) {
+        Ok(show) => show,
+        Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+    };
+
+    let mut db = app.database();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    if let Some(ref s) = hit {
+        if let Ok(payload) = serde_json::to_string(s) {
+            write_cache(&tx, &cache_key, "tv", Some(s.tmdb_id), Some(&payload));
+        }
+        if let Some(fields) = s.info.as_object() {
+            for (k, v) in fields {
+                meta[k] = v.clone();
+            }
+        }
+        meta["id"] = json!(show_id);
+        let next_poster = match poster_col.as_deref() {
+            Some(existing) if !existing.starts_with("tmdb:") => Some(existing.to_owned()),
+            _ => s.poster_path.as_deref().map(|p| format!("tmdb:{p}")),
+        };
+        tx.execute(
+            "UPDATE shows SET metadata=?1, poster=?2 WHERE id=?3",
+            params![meta.to_string(), next_poster, show_id],
+        )
+        .map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        Ok(TmdbFetchOutcome::Saved {
+            tmdb_id: s.tmdb_id,
+            title: meta["title"].as_str().unwrap_or(&query).to_owned(),
+        })
+    } else {
+        write_cache(&tx, &cache_key, "tv", None, None);
+        tx.commit().map_err(internal)?;
+        Ok(TmdbFetchOutcome::NotFound)
+    }
 }
 
 pub(crate) fn fetch_image(tmdb_path: &str, kind: ImageKind, dest: &Path) -> Result<()> {

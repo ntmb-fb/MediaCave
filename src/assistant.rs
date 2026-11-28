@@ -38,6 +38,47 @@ impl Provider {
     }
 }
 
+fn seed_from_env(
+    db: &Connection,
+    provider_raw: &str,
+    model_raw: &str,
+    key_raw: &str,
+) -> rusqlite::Result<()> {
+    let provider = match provider_raw.trim().to_ascii_lowercase().as_str() {
+        "openai" => Provider::Openai,
+        "claude" => Provider::Claude,
+        "gemini" => Provider::Gemini,
+        "deepseek" => Provider::Deepseek,
+        _ => return Ok(()),
+    };
+    let key = key_raw.trim();
+    if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Ok(());
+    }
+    let model_trimmed = model_raw.trim();
+    let model = if !model_trimmed.is_empty()
+        && model_trimmed.len() <= 160
+        && model_trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        model_trimmed
+    } else {
+        provider.default_model()
+    };
+    let provider_name = match provider {
+        Provider::Openai => "openai",
+        Provider::Claude => "claude",
+        Provider::Gemini => "gemini",
+        Provider::Deepseek => "deepseek",
+    };
+    db.execute(
+        "UPDATE ai_connection SET provider=?1, model=?2, api_key=?3 WHERE id=1 AND api_key=''",
+        params![provider_name, model, key],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS ai_connection (
@@ -45,6 +86,12 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
             api_key TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
          );
          INSERT OR IGNORE INTO ai_connection(id,provider,model,api_key) VALUES(1,'','','');",
+    )?;
+    seed_from_env(
+        db,
+        &std::env::var("MEDIACAVE_AI_PROVIDER").unwrap_or_default(),
+        &std::env::var("MEDIACAVE_AI_MODEL").unwrap_or_default(),
+        &std::env::var("MEDIACAVE_AI_API_KEY").unwrap_or_default(),
     )
 }
 
@@ -503,5 +550,29 @@ mod tests {
             .unwrap();
         assert_eq!(cresult.text, "Watch Moon.");
         assert_eq!(cresult.movies, ["moon"]);
+    }
+
+    #[test]
+    fn ai_connection_seeds_from_env_when_empty_and_preserves_saved() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        seed_from_env(&db, "gemini", "", "env-gemini-key").unwrap();
+        let seeded = status(&db).unwrap();
+        assert_eq!(seeded["provider"], "gemini");
+        assert_eq!(seeded["model"], Provider::Gemini.default_model());
+        assert_eq!(seeded["has_key"], true);
+
+        let updated = save(
+            &mut db,
+            json!({"provider": "openai", "model": "gpt-4o-mini", "api_key": "ui-key", "revision": 0}),
+        )
+        .unwrap();
+        assert_eq!(updated["provider"], "openai");
+
+        // Subsequent startup with different env vars must not overwrite UI-saved key
+        seed_from_env(&db, "claude", "", "env-claude-key").unwrap();
+        let kept = status(&db).unwrap();
+        assert_eq!(kept["provider"], "openai");
+        assert_eq!(kept["model"], "gpt-4o-mini");
     }
 }

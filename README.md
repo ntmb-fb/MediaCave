@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.4`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.5`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -39,6 +39,14 @@ The service runs as UID `10001` and uses `PGID` as its primary group. The image 
 The launcher preserves the state volume group and supplementary groups supplied by Docker.
 If you set a non-root Docker user explicitly, Docker manages its groups. Include the reader group in that user's groups.
 An explicit `--base-url` takes precedence over `MEDIACAVE_BASE_URL`.
+Mount a host folder or named volume at `/state` so all settings saved in `/settings` survive container recreation and image updates. (`/settings` displays a warning if `/state` is not on persistent storage.) You can also supply API keys and tokens in container **Environment** variables (useful as defaults for a fresh `/state` volume; values already saved in `/settings` are preserved):
+
+- `MEDIACAVE_TMDB_API_KEY`: TMDB API key or Read Access Token
+- `MEDIACAVE_OPENSUBTITLES_API_KEY`: OpenSubtitles API key
+- `MEDIACAVE_SUBDL_API_KEY`: Subdl API key
+- `MEDIACAVE_AI_PROVIDER`, `MEDIACAVE_AI_MODEL`, `MEDIACAVE_AI_API_KEY`: Ask MediaCave AI provider (`openai`, `claude`, `gemini`, `deepseek`), optional model ID, and API key
+- `MEDIACAVE_LG_DEVMODE_TOKEN`, `MEDIACAVE_LG_DEVMODE_ENABLED`: LG Developer Mode session token and `true`/`false`
+- `MEDIACAVE_SETTINGS_TOKEN`: Settings MCP bearer token
 
 ## Automatically import the film share
 
@@ -116,6 +124,7 @@ The importer reads original movie files. Both TVs continue to stream those files
 1. Open `/settings` at the MediaCave base URL.
 2. Under **TMDB**, enter a TMDB API key or Read Access Token.
 3. Select **Save TMDB**. MediaCave matches movies and TV shows locally, caches metadata in SQLite, and downloads requested posters and backdrops on demand.
+   Select **Fetch info & posters now** to clear past misses and run a full TMDB scan immediately, or select **Fetch TMDB info** on any Movie or TV Show details screen (in `/tv` or Media Station X) to fetch that title right away.
    To stop TMDB lookups, select **Disconnect**.
 4. Under **Subtitles**, optionally enter an **OpenSubtitles API key** and/or **Subdl API key** for the manual **Fetch subtitles** button on Movie Details.
 

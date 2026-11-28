@@ -34,6 +34,9 @@ vi_zip = make_zip("movie.vi.srt", "1\n00:00:01,000 --> 00:00:02,000\nXin chao\n"
 class MockProviders(BaseHTTPRequestHandler):
     sub_hits = 0
     lg_resets = 0
+    allow_inception = False
+    allow_arrival = False
+    allow_tv = False
 
     def do_GET(self):
         if self.path.startswith("/lg/ResetDevModeSession.dev"):
@@ -41,9 +44,16 @@ class MockProviders(BaseHTTPRequestHandler):
             MockProviders.lg_resets += 1
             data = json.dumps({"result": "success", "errorCode": "200"}).encode()
         elif self.path.startswith("/tmdb/search/movie"):
-            data = json.dumps(
-                {"results": [{"id": 603, "title": "Matrix", "release_date": "1999-03-31"}]}
-            ).encode()
+            q = parse_qs(urlsplit(self.path).query).get("query", [""])[0]
+            if "Matrix" in q:
+                results = [{"id": 603, "title": "Matrix", "release_date": "1999-03-31"}]
+            elif "Inception" in q and MockProviders.allow_inception:
+                results = [{"id": 27205, "title": "Inception", "release_date": "2010-07-16"}]
+            elif "Arrival" in q and MockProviders.allow_arrival:
+                results = [{"id": 329865, "title": "Arrival", "release_date": "2016-11-11"}]
+            else:
+                results = []
+            data = json.dumps({"results": results}).encode()
         elif self.path.startswith("/tmdb/movie/603"):
             data = json.dumps(
                 {
@@ -62,6 +72,51 @@ class MockProviders(BaseHTTPRequestHandler):
                     },
                 }
             ).encode()
+        elif self.path.startswith("/tmdb/movie/27205"):
+            data = json.dumps(
+                {
+                    "id": 27205,
+                    "imdb_id": "tt1375666",
+                    "title": "Inception",
+                    "overview": "A dream within a dream.",
+                    "release_date": "2010-07-16",
+                    "runtime": 148,
+                    "genres": [{"name": "Sci-Fi"}],
+                    "poster_path": "/inceptionPoster.jpg",
+                    "backdrop_path": "/inceptionBackdrop.jpg",
+                    "credits": {"crew": [{"job": "Director", "name": "Christopher Nolan"}], "cast": []},
+                }
+            ).encode()
+        elif self.path.startswith("/tmdb/movie/329865"):
+            data = json.dumps(
+                {
+                    "id": 329865,
+                    "imdb_id": "tt2543164",
+                    "title": "Arrival",
+                    "overview": "First contact with aliens.",
+                    "release_date": "2016-11-11",
+                    "runtime": 116,
+                    "genres": [{"name": "Drama"}],
+                    "poster_path": "/arrivalPoster.jpg",
+                    "backdrop_path": None,
+                    "credits": {"crew": [], "cast": []},
+                }
+            ).encode()
+        elif self.path.startswith("/tmdb/search/tv"):
+            q = parse_qs(urlsplit(self.path).query).get("query", [""])[0]
+            if "Lost" in q and MockProviders.allow_tv:
+                results = [
+                    {
+                        "id": 4607,
+                        "name": "Lost",
+                        "overview": "Survivors of a plane crash.",
+                        "first_air_date": "2004-09-22",
+                        "poster_path": "/lostPoster.jpg",
+                    }
+                ]
+            else:
+                results = []
+            data = json.dumps({"results": results}).encode()
         elif self.path.startswith("/tmdbi/"):
             data = jpeg
         elif self.path.startswith("/os/subtitles"):
@@ -126,10 +181,16 @@ def post_json(url, body):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "film/Matrix").mkdir(parents=True)
+    (root / "film/Unmatched").mkdir(parents=True)
+    (root / "film/Retry").mkdir(parents=True)
+    (root / "serie/Lost/Season 01").mkdir(parents=True)
     (root / "photo/Trip").mkdir(parents=True)
     (root / "home").mkdir(parents=True)
     shutil.copy(media / "baseline.mp4", root / "film/Matrix/Matrix (1999).mp4")
-    shutil.copy(poster := next((media / "Album").glob("*.jpg")), root / "photo/Trip/View.jpg")
+    shutil.copy(media / "baseline.mp4", root / "film/Unmatched/Inception (2010).mp4")
+    shutil.copy(media / "baseline.mp4", root / "film/Retry/Arrival (2016).mp4")
+    shutil.copy(media / "baseline.mp4", root / "serie/Lost/Season 01/Lost - S01E01.mp4")
+    shutil.copy(next((media / "Album").glob("*.jpg")), root / "photo/Trip/View.jpg")
     shutil.copy(media / "baseline.mp4", root / "home/Clip.mp4")
 
     mock = ThreadingHTTPServer(("127.0.0.1", 0), MockProviders)
@@ -143,6 +204,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env = {
         **os.environ,
         "MEDIACAVE_FILM_DIR": str(root / "film"),
+        "MEDIACAVE_SERIES_DIR": str(root / "serie"),
         "MEDIACAVE_PHOTO_DIR": str(root / "photo"),
         "MEDIACAVE_HOMEVIDEOS_DIR": str(root / "home"),
         "MEDIACAVE_TMDB_BASE_URL": f"{pbase}/tmdb",
@@ -176,7 +238,13 @@ with tempfile.TemporaryDirectory() as tmp:
         for _ in range(120):
             try:
                 boot = get_json(base + "/tv/api/bootstrap")
-                if any(m["title"] == "The Matrix" for m in boot["recent"]):
+                mv = get_json(base + "/tv/api/movies")["items"]
+                sh = get_json(base + "/tv/api/shows")["items"]
+                if (
+                    any(m["title"] == "The Matrix" for m in boot["recent"])
+                    and len(mv) >= 3
+                    and len(sh) >= 1
+                ):
                     break
             except (URLError, AssertionError):
                 pass
@@ -211,7 +279,42 @@ with tempfile.TemporaryDirectory() as tmp:
 
         movies = get_json(base + "/tv/api/movies?sort=title")["items"]
         matrix = next(m for m in movies if m["title"] == "The Matrix")
+        inception = next(m for m in movies if m["title"] == "Inception")
         assert matrix["poster"].startswith(base + "/media/poster/")
+        assert inception["poster"] is None
+
+        # Per-movie Fetch TMDB info button fetches info & poster immediately
+        MockProviders.allow_inception = True
+        tmdb_movie_res = post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {})
+        assert tmdb_movie_res["status"] == "saved" and tmdb_movie_res["tmdb_id"] == 27205
+        inc_detail = get_json(f"{base}/tv/api/details/{inception['id']}")
+        assert inc_detail["tmdb_id"] == 27205
+        assert inc_detail["overview"] == "A dream within a dream."
+        assert inc_detail["poster"] and call(inc_detail["poster"])[2] == jpeg
+
+        # Settings "Fetch info & posters now" clears negative cache and rescans
+        MockProviders.allow_arrival = True
+        refresh_res = post_json(base + "/settings/api/fetch_tmdb_now", {})
+        assert refresh_res["tmdb_has_key"] is True
+        for _ in range(80):
+            mv2 = get_json(base + "/tv/api/movies")["items"]
+            arr = next((m for m in mv2 if m["title"] == "Arrival"), None)
+            if arr and arr["poster"]:
+                break
+            time.sleep(0.15)
+        else:
+            raise AssertionError("fetch_tmdb_now did not refresh negatively-cached Arrival movie")
+
+        # Per-show Fetch TMDB info button fetches show info & poster immediately
+        shows = get_json(base + "/tv/api/shows")["items"]
+        lost = next(s for s in shows if s["title"] == "Lost")
+        assert lost["poster"] is None
+        MockProviders.allow_tv = True
+        tmdb_show_res = post_json(f"{base}/tv/api/shows/{lost['id']}/fetch-tmdb", {})
+        assert tmdb_show_res["status"] == "saved" and tmdb_show_res["tmdb_id"] == 4607
+        lost_detail = get_json(f"{base}/tv/api/shows/{lost['id']}")
+        assert lost_detail["overview"] == "Survivors of a plane crash."
+        assert lost_detail["poster"] and call(lost_detail["poster"])[2] == jpeg
 
         # Details load must NOT hit subtitle providers
         detail = get_json(f"{base}/tv/api/details/{matrix['id']}")
@@ -248,9 +351,105 @@ with tempfile.TemporaryDirectory() as tmp:
         assert get_json(base + "/tv/api/photos")["items"]
         assert get_json(base + "/tv/api/home-videos")["items"]
         assert get_json(base + "/tv/api/folders/home")["items"][0]["kind"] == "clip"
+
+        # Save AI connection + verify graceful SIGTERM restart preserves all API settings without env vars
+        saved_ai = post_json(
+            base + "/settings/api/save_ai_connection",
+            {"provider": "openai", "model": "", "api_key": "persist-ai-key", "revision": 0},
+        )
+        assert saved_ai["has_key"] is True and saved_ai["provider"] == "openai"
+        conn_before = post_json(base + "/settings/api/get_connections", {})
+        assert conn_before["state_persistent"] is True
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=10)
+
+    clean_env = {
+        k: v
+        for k, v in env.items()
+        if not k.startswith("MEDIACAVE_")
+        or k in {"MEDIACAVE_FILM_DIR", "MEDIACAVE_SERIES_DIR", "MEDIACAVE_PHOTO_DIR", "MEDIACAVE_HOMEVIDEOS_DIR"}
+    }
+    proc2 = subprocess.Popen(
+        [
+            binary,
+            "serve",
+            "--listen",
+            addr,
+            "--base-url",
+            base,
+            "--catalog",
+            catalog,
+            "--media-dir",
+            media,
+            "--db",
+            root / "state.sqlite",
+        ],
+        env=clean_env,
+    )
+    try:
+        for _ in range(80):
+            try:
+                conn_after = post_json(base + "/settings/api/get_connections", {})
+                break
+            except URLError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("Restarted server did not answer")
+        assert conn_after["tmdb_has_key"] is True
+        assert conn_after["opensubtitles_has_key"] is True
+        assert conn_after["subdl_has_key"] is True
+        ai_after = post_json(base + "/settings/api/get_ai_connection", {})
+        assert ai_after["provider"] == "openai" and ai_after["has_key"] is True
+        lg_after = post_json(base + "/settings/api/get_lg_devmode", {})
+        assert lg_after["has_token"] is True
+
+        # Disconnecting TMDB makes per-movie TMDB fetch report no_key
+        post_json(
+            base + "/settings/api/save_tmdb",
+            {"api_key": "", "revision": conn_after["tmdb_revision"]},
+        )
+        no_key_res = post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {})
+        assert no_key_res["status"] == "no_key"
+    finally:
+        proc2.terminate()
+        proc2.wait(timeout=10)
+
+    # Fresh DB seeded from MEDIACAVE_AI_* env vars
+    ai_seed_proc = subprocess.Popen(
+        [
+            binary,
+            "serve",
+            "--listen",
+            addr,
+            "--base-url",
+            base,
+            "--catalog",
+            catalog,
+            "--media-dir",
+            media,
+            "--db",
+            root / "ai_seed.sqlite",
+        ],
+        env={
+            **clean_env,
+            "MEDIACAVE_AI_PROVIDER": "deepseek",
+            "MEDIACAVE_AI_API_KEY": "env-ds-key",
+        },
+    )
+    try:
+        for _ in range(80):
+            try:
+                seeded = post_json(base + "/settings/api/get_ai_connection", {})
+                break
+            except URLError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("AI env-seeded server did not answer")
+        assert seeded["provider"] == "deepseek" and seeded["has_key"] is True
+    finally:
+        ai_seed_proc.terminate()
+        ai_seed_proc.wait(timeout=10)
         mock.shutdown()
 
-print("WebUI (/tv) API, progress sync, AI search, personal media and manual subtitle fetch passed.")
+print("WebUI (/tv) API, TMDB buttons, persistence across restart, AI search, and subtitle fetch passed.")

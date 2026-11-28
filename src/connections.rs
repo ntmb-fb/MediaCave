@@ -63,6 +63,12 @@ pub fn init(db: &Connection) -> Result<()> {
             subdl.trim(),
         ],
     )?;
+    if !token.trim().is_empty() {
+        db.execute(
+            "UPDATE server_connections SET mcp_hash=?1 WHERE id=1 AND mcp_hash=''",
+            [token_hash(token.trim())],
+        )?;
+    }
     if !tmdb.trim().is_empty() {
         db.execute(
             "UPDATE server_connections SET tmdb_api_key=?1 WHERE id=1 AND tmdb_api_key=''",
@@ -244,6 +250,20 @@ pub fn update(db: &mut Connection, method: &str, args: Value) -> Result<Value> {
             [hash],
         )?;
     }
+    let result = status(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub fn trigger_tmdb_refresh(db: &mut Connection) -> Result<Value> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (key, _): (String, i64) = tmdb_config(&tx)?;
+    ensure!(!key.is_empty(), "Save a TMDB API key first.");
+    tx.execute("DELETE FROM tmdb_cache WHERE tmdb_id IS NULL", [])?;
+    tx.execute(
+        "UPDATE server_connections SET tmdb_revision=tmdb_revision+1 WHERE id=1",
+        [],
+    )?;
     let result = status(&tx)?;
     tx.commit()?;
     Ok(result)

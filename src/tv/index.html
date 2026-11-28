@@ -610,8 +610,14 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     ensureFocus();
   }
 
-  function openShow(id) {
+  function withCacheBust(url, cacheBust) {
+    if (!url || !cacheBust) return url;
+    return url + (url.indexOf("?") === -1 ? "?" : "&") + "v=" + Date.now();
+  }
+
+  function openShow(id, cacheBust) {
     api("/tv/api/shows/" + encodeURIComponent(id)).then(function (show) {
+      if (cacheBust && show.poster) show.poster = withCacheBust(show.poster, true);
       state.view = "show";
       state.currentShow = show;
       if (show.seasons && show.seasons.length && (state.currentSeason == null || !show.seasons.some(function (x) { return x.season === state.currentSeason; }))) {
@@ -625,7 +631,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     var s = state.currentShow;
     if (!s) return;
     if (s.poster) setAmbient(s.poster);
-    var html = '<div class="btn-row" style="margin-bottom:18px"><button class="btn" data-nav="main" id="backShows">← TV Shows</button></div>';
+    var html = '<div class="btn-row" style="margin-bottom:18px"><button class="btn" data-nav="main" id="backShows">← TV Shows</button><button class="btn" data-nav="main" id="showFetchTmdb">Fetch TMDB info</button></div>';
     html += '<div class="hero" style="min-height:auto;padding-top:0"><div class="hero-title">' + esc(s.title) + "</div>";
     if (s.overview) html += '<div class="hero-plot">' + esc(s.overview) + "</div>";
     html += "</div><div class='season-tabs'>";
@@ -648,6 +654,19 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     html += "</div>";
     el("main").innerHTML = html;
     el("backShows").onclick = function () { state.currentSeason = null; navigate("shows"); };
+    el("showFetchTmdb").onclick = function () {
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = "Fetching from TMDB…";
+      api("/tv/api/shows/" + encodeURIComponent(s.id) + "/fetch-tmdb", {}).then(function (res) {
+        toast(res.message || "Done.");
+        if (res.status === "saved") openShow(s.id, true);
+        else renderShow();
+      }).catch(function () {
+        toast("Could not fetch TMDB info.");
+        renderShow();
+      });
+    };
     var stabs = el("main").querySelectorAll("[data-season]");
     for (var k = 0; k < stabs.length; k++) {
       stabs[k].onclick = function () { state.currentSeason = Number(this.getAttribute("data-season")); renderShow(); };
@@ -656,8 +675,12 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     ensureFocus();
   }
 
-  function openDetails(id) {
+  function openDetails(id, cacheBust) {
     api("/tv/api/details/" + encodeURIComponent(id)).then(function (d) {
+      if (cacheBust) {
+        d.poster = withCacheBust(d.poster, true);
+        d.backdrop = withCacheBust(d.backdrop, true);
+      }
       state.currentDetail = d;
       state.layer = "overlay";
       renderDetailsOverlay(false);
@@ -701,6 +724,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
             (android ? '<button id="detVlc" class="btn" data-nav="overlay">' + ICONS.play + "Play in VLC</button>" : "") +
             '<button id="detWatched" class="btn" data-nav="overlay">' + (d.watched ? "Mark unwatched" : "Mark watched") + "</button>" +
             '<button id="detInfoBtn" class="btn" data-nav="overlay">' + ICONS.info + "Media info</button>" +
+            (!d.series ? '<button id="detFetchTmdb" class="btn" data-nav="overlay">Fetch TMDB info</button>' : "") +
             ((!d.series && (!d.subtitles || !d.subtitles.length)) ? '<button id="detFetchSub" class="btn" data-nav="overlay">' + ICONS.subs + "Fetch subtitles</button>" : "") +
           "</div>" +
           (showInfo ? renderMediaInfoBox(d) : "") +
@@ -721,6 +745,25 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
       }).catch(function () { toast("Failed to update watched status."); });
     };
     el("detInfoBtn").onclick = function () { renderDetailsOverlay(!showInfo); };
+    if (el("detFetchTmdb")) {
+      el("detFetchTmdb").onclick = function () {
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = "Fetching from TMDB…";
+        api("/tv/api/fetch-tmdb/" + encodeURIComponent(d.id), {}).then(function (res) {
+          toast(res.message || "Done.");
+          if (res.status === "saved") {
+            openDetails(d.id, true);
+            refreshCurrentView();
+          } else {
+            renderDetailsOverlay(showInfo);
+          }
+        }).catch(function () {
+          toast("Could not fetch TMDB info.");
+          renderDetailsOverlay(showInfo);
+        });
+      };
+    }
     if (el("detFetchSub")) {
       el("detFetchSub").onclick = function () {
         var btn = this;
