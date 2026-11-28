@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::{
     catalog, importer,
-    tv::{self, ApiResult, App, Pilot, internal, page},
+    settings::Grid,
+    tv::{self, ApiResult, App, Pilot, grid_page, internal},
 };
 
 static CONVERSIONS: Semaphore = Semaphore::const_new(2);
@@ -61,18 +62,21 @@ pub(crate) fn folder_tile(app: &Pilot, id: &str, title: &str, shield: bool) -> V
     json!({"title":title,"icon":"folder","action":format!("content:{}/msx/folders/{id}?shield={shield}",app.base)})
 }
 
-pub(crate) async fn homes(State(app): App, Query(q): Query<Browse>) -> Json<Value> {
+pub(crate) async fn homes(State(app): App, Query(q): Query<Browse>) -> ApiResult<Json<Value>> {
     let items = ["home", "misc"]
         .iter()
         .filter(|id| app.personal.contains_key(**id))
         .map(|id| folder_tile(&app, id, root_title(id), q.shield))
         .collect();
-    Json(page("Home videos", items))
+    tokio::task::block_in_place(|| {
+        let count = Grid::Videos.per_page(&app.database()).map_err(internal)?;
+        Ok(Json(grid_page("Home videos", items, count)))
+    })
 }
 
-fn folder_title(app: &Pilot, id: &str) -> ApiResult<String> {
+fn folder_info(app: &Pilot, id: &str) -> ApiResult<(String, String)> {
     if app.personal.contains_key(id) {
-        return Ok(root_title(id).into());
+        return Ok((id.into(), root_title(id).into()));
     }
     let (source, title): (String, String) = app
         .database()
@@ -86,7 +90,7 @@ fn folder_title(app: &Pilot, id: &str) -> ApiResult<String> {
         .ok_or(StatusCode::NOT_FOUND)?;
     app.personal
         .contains_key(&source)
-        .then_some(title)
+        .then_some((source, title))
         .ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -96,7 +100,7 @@ pub(crate) async fn folder(
     Query(q): Query<Browse>,
 ) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
-        let title = folder_title(&app, &id)?;
+        let (source, title) = folder_info(&app, &id)?;
         let db = app.database();
         let mut stmt = db
             .prepare(
@@ -146,13 +150,22 @@ pub(crate) async fn folder(
             _=>json!({"title":name,"image":thumb,"action":format!("image:{}/media/album-preview/{key}/view.jpg",app.base)})
         });
         }
-        Ok(Json(page(&title, items)))
+        let grid = if source == "photo" {
+            Grid::Photos
+        } else {
+            Grid::Videos
+        };
+        Ok(Json(grid_page(
+            &title,
+            items,
+            grid.per_page(&db).map_err(internal)?,
+        )))
     })
 }
 
 pub(crate) async fn slides(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
-        let title = folder_title(&app, &id)?;
+        let (_, title) = folder_info(&app, &id)?;
         let db = app.database();
         let mut stmt=db.prepare("SELECT id,title FROM personal WHERE parent=? AND kind='image' ORDER BY title COLLATE NOCASE,id").map_err(internal)?;
         let items=stmt.query_map([id],|r| {

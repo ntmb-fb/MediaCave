@@ -8,14 +8,24 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 binary, media, fixture = map(Path, sys.argv[1:])
 
 
 def get(url):
     with urlopen(url, timeout=5) as response:
+        return json.load(response)
+
+
+def display_setting(method, data=None):
+    request = Request(
+        base + "/settings/api/" + method,
+        data=json.dumps(data or {}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=5) as response:
         return json.load(response)
 
 
@@ -47,6 +57,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 if server.poll() is not None or attempt == 99:
                     raise
                 time.sleep(0.1)
+        defaults = dict.fromkeys(("movies", "shows", "videos", "photos"), 8)
+        assert display_setting("get_grid_display") == defaults
         with sqlite3.connect(root / "db") as db:
             recorded = dict(db.execute("SELECT id, added_at FROM movie_added"))
             assert set(recorded) == {movie["id"] for movie in movies}
@@ -65,7 +77,8 @@ with tempfile.TemporaryDirectory() as tmp:
             for group in groups:
                 url = group["action"].removeprefix("content:")
                 group_page = get(url)
-                assert group_page["template"]["layout"] == "0,0,3,6"
+                _, _, tile_width, tile_height = map(int, group_page["template"]["layout"].split(","))
+                assert (12 // tile_width, 6 // tile_height) == (4, 2)
                 assert group_page["template"]["imageFiller"] == "fit"
                 items = group_page["items"]
                 assert 0 < len(items) < 672
@@ -96,7 +109,21 @@ with tempfile.TemporaryDirectory() as tmp:
             assert {item["title"] for item in choices} == {
                 "Title A–Z", "Title Z–A", "Newest first", "Oldest first", "Recently added", "First added",
             }
-        assert get(base + "/msx/movies.json?player=html5x")["items"] == []
+        small_list = base + "/msx/movies.json?player=html5x"
+        assert get(small_list)["items"] == []
+        for count, rows in [(4, 1), (12, 3), (8, 2)]:
+            preferences = dict(defaults, movies=count)
+            assert display_setting("save_grid_display", preferences) == preferences
+            page = get(url)
+            assert page["template"]["layout"] == f"0,0,3,{6 // rows}"
+            assert page["options"]["items"][0]["title"] == "Sort movies"
+        try:
+            display_setting("save_grid_display", dict(defaults, movies=4, photos=7))
+        except HTTPError as error:
+            assert error.code == 400
+        else:
+            raise AssertionError("Invalid grid size accepted")
+        assert display_setting("get_grid_display") == defaults
     finally:
         server.terminate()
         server.wait(timeout=5)

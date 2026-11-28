@@ -175,7 +175,22 @@ def check_settings(first):
             "fixture-admin" if first else "new-fixture-token-for-ai",
         )[1]["result"]
 
-    assert b"Select all" in fetch(base + "/settings")[1]
+    settings = fetch(base + "/settings")[1]
+    assert b"Select all" in settings and b"Items per page" in settings
+    preferences = {"movies": 8, "shows": 8, "videos": 4, "photos": 12}
+    if first:
+        assert api("save_grid_display", preferences) == (200, preferences)
+    assert api("get_grid_display", {}) == (200, preferences)
+    menu = get(base + "/msx/menu.json")["menu"]
+    albums = get(next(item["data"] for item in menu if item["label"] == "Photos"))
+    assert albums["template"]["layout"] == "0,0,3,2"
+    folders = get(link(tile(albums, "Photo folders")))
+    assert folders["template"]["layout"] == "0,0,3,2"
+    trip = get(link(tile(folders, "Trip")))
+    assert trip["template"]["layout"] == "0,0,3,2"
+    videos = get(next(item["data"] for item in menu if item["label"] == "Home videos"))
+    assert videos["template"]["layout"] == "0,0,3,6"
+    assert get(link(tile(videos, "Misc")))["template"]["layout"] == "0,0,3,6"
     saved = api("get_connections", {})[1]
     jelly_url = saved["url"]
     assert jelly_url.endswith("/jellyfin") and saved["has_key"] and saved["mcp_enabled"]

@@ -25,7 +25,10 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::catalog::{self, Library};
+use crate::{
+    catalog::{self, Library},
+    settings::Grid,
+};
 
 pub(crate) struct Pilot {
     pub(crate) base: String,
@@ -217,6 +220,7 @@ pub async fn serve(
         series.is_some(),
     )?;
     crate::connections::init(&db)?;
+    crate::settings::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
         let ignore = library
@@ -502,6 +506,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         } else {
             BTreeMap::new()
         };
+        let movies_per_page = Grid::Movies.per_page(&db).map_err(internal)?;
         drop(db);
         let added_time = |entry: &catalog::CatalogEntry| added.get(&entry.movie.id).map(|a| a.0);
         match query.sort {
@@ -546,7 +551,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             groups.insert(0, sort_tile());
             return Ok(Json(page(&format!("Movies ({total})"), groups)));
         }
-        let mut items: Vec<_> = visible.iter().map(|entry| {
+        let items: Vec<_> = visible.iter().map(|entry| {
             let movie = &entry.movie;
             let footer = playback_footer(entry.playback.position_seconds, entry.playback.watched, movie.year);
             let mut item = json!({
@@ -564,12 +569,11 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             }
             item
         }).collect();
-        if query.range.is_none() && total > 1 {
-            items.insert(0, sort_tile());
-        }
-        let mut posters = page(&title, items);
-        posters["template"]["layout"] = json!("0,0,3,6");
+        let mut posters = grid_page(&title, items, movies_per_page);
         posters["template"]["imageFiller"] = json!("fit");
+        if total > 1 {
+            posters["options"] = page("Movie options", vec![sort_tile()]);
+        }
         Ok(Json(posters))
     })
 }
@@ -592,7 +596,7 @@ pub(crate) fn playback_footer(position: f64, watched: bool, year: Option<u16>) -
     }
 }
 
-async fn albums_page(State(app): App, Query(q): Query<PlayerQuery>) -> Json<Value> {
+async fn albums_page(State(app): App, Query(q): Query<PlayerQuery>) -> ApiResult<Json<Value>> {
     let mut items = app
         .library
         .albums
@@ -612,7 +616,7 @@ async fn albums_page(State(app): App, Query(q): Query<PlayerQuery>) -> Json<Valu
             crate::personal::folder_tile(&app, "photo", "Photo folders", q.shield),
         );
     }
-    Json(page("Photo albums", items))
+    photos_grid(&app, "Photo albums", items)
 }
 
 async fn album_page(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -630,7 +634,14 @@ async fn album_page(State(app): App, Path(id): Path<String>) -> ApiResult<Json<V
             "action": format!("image:{url}")
         })
     }));
-    Ok(Json(page(&album.title, items)))
+    photos_grid(&app, &album.title, items)
+}
+
+fn photos_grid(app: &Pilot, title: &str, items: Vec<Value>) -> ApiResult<Json<Value>> {
+    tokio::task::block_in_place(|| {
+        let count = Grid::Photos.per_page(&app.database()).map_err(internal)?;
+        Ok(Json(grid_page(title, items, count)))
+    })
 }
 
 async fn slideshow(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -652,6 +663,12 @@ async fn slideshow(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Va
         "template": { "type": "default", "layout": "0,0,3,2", "action": "image:context" },
         "items": items
     })))
+}
+
+pub(crate) fn grid_page(title: &str, items: Vec<Value>, per_page: u8) -> Value {
+    let mut grid = page(title, items);
+    grid["template"]["layout"] = json!(format!("0,0,3,{}", 24 / per_page));
+    grid
 }
 
 pub(crate) fn page(title: &str, items: Vec<Value>) -> Value {

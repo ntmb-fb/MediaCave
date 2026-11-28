@@ -7,6 +7,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -15,6 +16,52 @@ static WORKERS: Semaphore = Semaphore::const_new(2);
 const GET: &str = "get_library_settings";
 const BROWSE: &str = "browse_library_folders";
 const SET: &str = "set_library_folders";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Grid {
+    Movies,
+    Shows,
+    Videos,
+    Photos,
+}
+
+impl Grid {
+    const ALL: [Self; 4] = [Self::Movies, Self::Shows, Self::Videos, Self::Photos];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Movies => "movies",
+            Self::Shows => "shows",
+            Self::Videos => "videos",
+            Self::Photos => "photos",
+        }
+    }
+
+    pub(crate) fn per_page(self, db: &Connection) -> rusqlite::Result<u8> {
+        db.query_row(
+            "SELECT per_page FROM grid_display WHERE section=?1",
+            [self.key()],
+            |row| row.get(0),
+        )
+    }
+}
+
+pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS grid_display (
+             section TEXT PRIMARY KEY, per_page INTEGER NOT NULL CHECK(per_page IN (4,8,12))
+         );
+         INSERT OR IGNORE INTO grid_display VALUES('movies',8),('shows',8),('videos',8),('photos',8);",
+    )
+}
+
+fn grid_display(db: &Connection) -> rusqlite::Result<Value> {
+    let mut result = serde_json::Map::new();
+    for grid in Grid::ALL {
+        result.insert(grid.key().into(), json!(grid.per_page(db)?));
+    }
+    Ok(Value::Object(result))
+}
 
 pub(crate) fn routes() -> Router<Arc<Pilot>> {
     Router::new()
@@ -69,6 +116,26 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         }
         let mut db = rusqlite::Connection::open(&app.db_path)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        if method == "save_grid_display" {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            for grid in Grid::ALL {
+                let Some(count @ (4 | 8 | 12)) = args[grid.key()].as_i64() else {
+                    return Ok(
+                        json!({"error":"Choose 4, 8, or 12 items per page for each section."}),
+                    );
+                };
+                tx.execute(
+                    "UPDATE grid_display SET per_page=?1 WHERE section=?2",
+                    (count, grid.key()),
+                )?;
+            }
+            let result = grid_display(&tx)?;
+            tx.commit()?;
+            return Ok(result);
+        }
+        if method == "get_grid_display" {
+            return Ok(grid_display(&db)?);
+        }
         if method == "get_connections" {
             return Ok(crate::connections::status(&db)?);
         }

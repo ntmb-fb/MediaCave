@@ -53,23 +53,27 @@ def report(vlc, pos, duration, code=-1):
     )
 
 
-def season_pages(platform="webos"):
+def season_pages(platform="webos", layout="0,0,3,6"):
     menu = request(base + "/msx/menu.json?platform=" + platform)["menu"]
-    shows = request(next(m["data"] for m in menu if m["label"] == "TV Shows"))["items"]
+    grid = request(next(m["data"] for m in menu if m["label"] == "TV Shows"))
+    assert grid["template"]["layout"] == layout
+    shows = grid["items"]
     assert [s["title"] for s in shows] == ["Music", "Pilot"]
     detail = request(action(shows[1]))["pages"][0]["items"]
     assert any("A show synopsis" in tile.get("text", "") for tile in detail)
-    seasons = request(
-        action(next(tile for tile in detail if tile.get("label") == "Seasons"))
-    )["items"]
+    grid = request(action(next(tile for tile in detail if tile.get("label") == "Seasons")))
+    assert grid["template"]["layout"] == layout
+    seasons = grid["items"]
     assert [s["title"] for s in seasons] == ["Season 1", "Season 2"]
-    return [request(action(s))["items"] for s in seasons]
+    episode_grids = [request(action(s)) for s in seasons]
+    assert all(grid["template"]["layout"] == layout for grid in episode_grids)
+    return [grid["items"] for grid in episode_grids]
 
 
 def check():
     for _ in range(150):
         try:
-            s1, s2 = season_pages()
+            s1, s2 = season_pages(layout="0,0,3,3")
             first, second = map(play_url, s1[:2])
             last = play_url(s2[0])
             if "html5x:subtitle:da:Dansk" in play(first)["data"]["properties"]:
@@ -79,6 +83,11 @@ def check():
         time.sleep(0.1)
     else:
         raise AssertionError("Series or subtitles did not appear")
+    request(
+        base + "/settings/api/save_grid_display",
+        {"movies": 8, "shows": 4, "videos": 8, "photos": 8},
+        {"Content-Type": "application/json"},
+    )
     shield_first = season_pages("android")[0][0]
     buttons = request(action(shield_first))["pages"][0]["items"]
     assert action(buttons[0]).endswith("player=html5x")

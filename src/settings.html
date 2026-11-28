@@ -13,6 +13,15 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <main>
 <h1>Library settings</h1>
 <article>
+<form id="gridDisplay"><h2>Items per page</h2>
+<div class="bar"><label for="moviesPerPage">Movies</label><select id="moviesPerPage" name="movies" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
+<div class="bar"><label for="showsPerPage">TV shows</label><select id="showsPerPage" name="shows" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
+<div class="bar"><label for="videosPerPage">Home videos</label><select id="videosPerPage" name="videos" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
+<div class="bar"><label for="photosPerPage">Photos</label><select id="photosPerPage" name="photos" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
+<div class="bar"><button id="saveGridDisplay" class="primary" disabled>Save display</button><small id="gridDisplayStatus" role="status"></small></div>
+</form>
+</article>
+<article style="margin-top: 16px">
 <form id="jellyfin"><h2>Jellyfin</h2>
 <p>Fill missing movie information and posters from your Jellyfin library.</p>
 <label for="serverUrl">Server URL</label><div class="bar"><input id="serverUrl" type="url" placeholder="http://192.168.8.26:8096" required></div>
@@ -86,6 +95,28 @@ async function load(){
  if(previous&&sources.some(s=>s.source===previous))el('sources').value=previous;
  changeSource();
 }
+const gridDisplay=el('gridDisplay');
+const gridSelects=[...gridDisplay.querySelectorAll('select')];
+function setGridControls(disabled){
+ for(const select of gridSelects)select.disabled=disabled;
+ el('saveGridDisplay').disabled=disabled;
+}
+function showGridDisplay(data){
+ for(const select of gridSelects)select.value=String(data[select.name]);
+}
+gridDisplay.onsubmit=async e=>{
+ e.preventDefault();
+ const status=el('gridDisplayStatus');
+ const values=Object.fromEntries(gridSelects.map(select=>[select.name,Number(select.value)]));
+ setGridControls(true);
+ try{
+  showGridDisplay(await call('save_grid_display',values));
+  status.textContent='Saved. Reopen a media section to apply the layout.';
+ }catch(error){status.textContent=error.message;}
+ finally{setGridControls(false);}
+};
+call('get_grid_display').then(data=>{showGridDisplay(data);setGridControls(false);})
+ .catch(error=>{el('gridDisplayStatus').textContent=error.message;});
 function displayConnection(data){
  connections=data;el('serverUrl').value=data.url;el('apiKey').value='';
  el('apiKey').placeholder=data.has_key?'Saved key':'Enter the key from Jellyfin';

@@ -7,7 +7,10 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-use crate::tv::{ApiResult, App, PlayerQuery, internal, page, playback_footer};
+use crate::{
+    settings::Grid,
+    tv::{ApiResult, App, PlayerQuery, grid_page, internal, playback_footer},
+};
 
 struct Episode {
     id: String,
@@ -63,7 +66,11 @@ pub(crate) async fn shows(
             "action": format!("content:{}/msx/show/{}/details?player={}", app.base, e.show_id, query.navigation())
         }));
         }
-        Ok(Json(page("TV Shows", shows.into_values().collect())))
+        Ok(Json(grid_page(
+            "TV Shows",
+            shows.into_values().collect(),
+            Grid::Shows.per_page(&db).map_err(internal)?,
+        )))
     })
 }
 
@@ -84,7 +91,11 @@ pub(crate) async fn seasons(
         "title": season_label(season), "titleFooter": format!("{count} episodes"),
         "action": format!("content:{}/msx/show/{show}/{season}?player={}", app.base, query.navigation())
     })).collect();
-        Ok(Json(page(title, items)))
+        Ok(Json(grid_page(
+            title,
+            items,
+            Grid::Shows.per_page(&db).map_err(internal)?,
+        )))
     })
 }
 
@@ -148,7 +159,11 @@ pub(crate) async fn season(
             "Mark season watched"
         };
         items.push(json!({"title":label,"icon":"check","action":crate::details::watched_action(&app.base,&format!("show/{show}"),all_watched,Some(season))}));
-        Ok(Json(page(&title, items)))
+        Ok(Json(grid_page(
+            &title,
+            items,
+            Grid::Shows.per_page(&db).map_err(internal)?,
+        )))
     })
 }
 
