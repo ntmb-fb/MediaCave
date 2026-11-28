@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     catalog::{self, Library},
+    importer::jellyfin::{self, ImageKind},
     settings::Grid,
 };
 
@@ -35,7 +36,7 @@ pub(crate) struct Pilot {
     authority: String,
     default_port: u16,
     pub(crate) profile: String,
-    library: Library,
+    pub(crate) library: Library,
     pub(crate) film: Option<PathBuf>,
     pub(crate) db_path: PathBuf,
     pub(crate) series: Option<PathBuf>,
@@ -45,6 +46,7 @@ pub(crate) struct Pilot {
     pub(crate) preview_cache: PathBuf,
     artwork: PathBuf,
     pub(crate) db: Mutex<Connection>,
+    pub(crate) ask: crate::ask::Sessions,
 }
 
 pub(crate) type App = State<Arc<Pilot>>;
@@ -221,6 +223,7 @@ pub async fn serve(
     )?;
     crate::connections::init(&db)?;
     crate::settings::init(&db)?;
+    crate::assistant::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
         let ignore = library
@@ -248,6 +251,7 @@ pub async fn serve(
         shield_series,
         captions,
         db: Mutex::new(db),
+        ask: crate::ask::Sessions::default(),
     });
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list([
@@ -282,6 +286,19 @@ pub async fn serve(
         )
         .route("/msx/start.json", get(start))
         .route("/msx/menu.json", get(menu))
+        .route("/msx/home.json", get(crate::home::page))
+        .route("/msx/ask-plugin.html", get(crate::ask::plugin))
+        .route("/msx/ask.html", get(crate::ask::keyboard))
+        .route("/msx/ask-qr/{id}", get(crate::ask::phone_qr))
+        .route("/msx/ask-session", post(crate::ask::begin))
+        .route(
+            "/msx/ask-session/{id}/follow-up",
+            post(crate::ask::follow_up),
+        )
+        .route(
+            "/msx/ask-session/{id}",
+            get(crate::ask::results).post(crate::ask::submit),
+        )
         .route("/msx/movies.json", get(movies_page))
         .route("/msx/movie-sort.json", get(movie_sort_page))
         .route(
@@ -317,6 +334,7 @@ pub async fn serve(
         .route("/media/movie/{file}", get(movie_file))
         .route("/media/subtitle/{id}/{file}", get(subtitle_file))
         .route("/media/poster/{file}", get(poster_file))
+        .route("/media/backdrop/{file}", get(backdrop_file))
         .route("/media/photo/{album}/{file}", get(photo_file))
         .route("/media/thumbnail/{album}/{file}", get(thumbnail_file))
         .layer(cors)
@@ -369,7 +387,8 @@ async fn guard_host(State(app): App, request: Request, next: Next) -> Response {
     if let Some(origin) = request.headers().get(header::ORIGIN) {
         let origin = origin.to_str().unwrap_or("");
         let private = request.uri().path().starts_with("/settings")
-            || request.uri().path().starts_with("/mcp/");
+            || request.uri().path().starts_with("/mcp/")
+            || request.uri().path().starts_with("/msx/ask-session");
         if !(if private {
             origin == app.base
         } else {
@@ -403,11 +422,20 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
     } else {
         "player=html5x"
     };
-    let mut menu = vec![json!({
-        "label": "Movies",
-        "icon": "movie",
-        "data": format!("{}/msx/movies.json?{params}&all=true", app.base)
-    })];
+    let mut menu = vec![
+        json!({
+            "label": "Home",
+            "icon": "home",
+            "focus": true,
+            "execute": true,
+            "data": format!("{}/msx/home.json?{params}", app.base)
+        }),
+        json!({
+            "label": "Movies",
+            "icon": "movie",
+            "data": format!("{}/msx/movies.json?{params}&all=true", app.base)
+        }),
+    ];
     if shield {
         menu.push(json!({
             "label": "Movies in VLC",
@@ -428,7 +456,12 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
     if app.personal.contains_key("home") || app.personal.contains_key("misc") {
         menu.push(json!({"label":"Home videos","icon":"videocam","data":format!("{}/msx/home-videos.json?shield={shield}",app.base)}));
     }
-    Ok(Json(json!({"headline": "BuiMediaCave", "menu": menu})))
+    menu.push(json!({
+        "label": "Ask MediaCave",
+        "icon": "mic",
+        "data": format!("request:interaction:{}@{}/msx/ask-plugin.html", if shield {"shield"} else {"tv"}, app.base)
+    }));
+    Ok(Json(json!({"headline": "MediaCave", "menu": menu})))
 }
 
 async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> Json<Value> {
@@ -458,7 +491,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
         let entries = catalog::entries(&db, &app.profile, None).map_err(internal)?;
         let mut display = BTreeMap::new();
         if app.film.is_some() {
-            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_id') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
+            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -1024,12 +1057,30 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
     files.poster = files
         .poster
         .and_then(|p| crate::importer::resolve(root, &p).ok());
-    if files.poster.is_none()
-        && let (Some(remote), Some(tag)) = (&files.jellyfin_id, &files.jellyfin_tag)
-        && remote.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
-        && tag.bytes().all(|c| c.is_ascii_hexdigit())
+    files.backdrop = files
+        .backdrop
+        .and_then(|p| crate::importer::resolve(root, &p).ok());
+    if let Some(remote) = files
+        .jellyfin_id
+        .as_deref()
+        .filter(|id| jellyfin::valid_id(id))
     {
-        files.poster = Some(app.artwork.join(format!("{remote}-{tag}.jpg")));
+        for (path, tag, suffix) in [
+            (&mut files.poster, &files.jellyfin_tag, ""),
+            (
+                &mut files.backdrop,
+                &files.jellyfin_backdrop_tag,
+                "-backdrop",
+            ),
+        ] {
+            if path.is_none()
+                && let Some(tag) = tag.as_deref()
+                && tag.len() == 24
+                && tag.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                *path = Some(app.artwork.join(format!("{remote}-{tag}{suffix}.jpg")));
+            }
+        }
     }
     files.subtitles.retain(|_, t| {
         if let Ok(p) = crate::importer::resolve(&app.captions, &t.file) {
@@ -1103,28 +1154,48 @@ async fn poster_file(
     Path(file): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
+    artwork_file(app, file, ImageKind::Poster, req).await
+}
+
+async fn backdrop_file(
+    State(app): App,
+    Path(file): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    artwork_file(app, file, ImageKind::Backdrop, req).await
+}
+
+async fn artwork_file(
+    app: Arc<Pilot>,
+    file: String,
+    kind: ImageKind,
+    req: Request,
+) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
     let files = tokio::task::block_in_place(|| movie_files(&app, id))?;
-    let poster = files.poster.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    let image = match kind {
+        ImageKind::Poster => files.poster,
+        ImageKind::Backdrop => files.backdrop,
+    }
+    .ok_or(StatusCode::NOT_FOUND)?;
     if let Some(remote) = files.jellyfin_id
-        && poster.starts_with(&app.artwork)
+        && image.starts_with(&app.artwork)
     {
         if !file.ends_with(".jpg") {
             return Err(StatusCode::NOT_FOUND);
         }
-        let connection =
-            tokio::task::block_in_place(|| crate::importer::jellyfin::connection(&app.database()))
-                .map_err(internal)?;
-        static POSTERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let connection = tokio::task::block_in_place(|| jellyfin::connection(&app.database()))
+            .map_err(internal)?;
+        static ARTWORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         return crate::personal::cached_jpeg(
-            poster.clone(),
-            &POSTERS,
-            move |temp| crate::importer::jellyfin::poster(connection, &remote, temp),
+            image,
+            &ARTWORK,
+            move |temp| jellyfin::image(connection, &remote, kind, temp),
             req,
         )
         .await;
     }
-    serve_asset(&file, poster, req).await
+    serve_asset(&file, &image, req).await
 }
 
 async fn photo_file(

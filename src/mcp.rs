@@ -92,7 +92,7 @@ pub(crate) fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn list_tools() -> Value {
+pub(crate) fn list_tools() -> Value {
     let filters = json!({
         "type": "object",
         "additionalProperties": false,
@@ -148,7 +148,12 @@ struct Details {
     id: String,
 }
 
-fn call_tool(db: &Connection, profile: &str, name: &str, arguments: Value) -> Result<Value> {
+pub(crate) fn call_tool(
+    db: &Connection,
+    profile: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value> {
     if name == "movie_details" {
         let details: Details = serde_json::from_value(arguments)?;
         let movie = catalog::entries(db, profile, Some(&details.id))?.pop();

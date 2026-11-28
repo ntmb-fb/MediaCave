@@ -194,7 +194,7 @@ with tempfile.TemporaryDirectory() as tmp:
         expected, legacy_rows = snapshot(db)
         movie_id = legacy_rows[str(movie.relative_to(films))][0]
         con.execute(
-            "INSERT INTO playback VALUES ('household',?,1929,6000,0,'saved')",
+            "INSERT INTO playback(profile,movie,position,duration,watched,session) VALUES ('household',?,1929,6000,0,'saved')",
             (movie_id,),
         )
     roots = {"MEDIACAVE_FILM_DIR": str(films), "MEDIACAVE_SERIES_DIR": str(series)}
@@ -324,9 +324,8 @@ with tempfile.TemporaryDirectory() as tmp:
             lambda: (
                 complete(db, 2)
                 and b"Updated"
-                in snapshot(db)[0][str(movie.relative_to(films))][2]["subtitles"][
-                    "vi-x-forced"
-                ]["content"]
+                in snapshot(db)[0][str(movie.relative_to(films))][2]["subtitles"]
+                    .get("vi-x-forced", {}).get("content", b"")
             )
         )
         _, updated = snapshot(db)

@@ -23,6 +23,7 @@ remote_id = "a" * 32
 class Jellyfin(BaseHTTPRequestHandler):
     offline = False
     poster_reads = 0
+    backdrop_reads = 0
 
     def do_GET(self):
         if self.headers.get("Authorization") != 'MediaBrowser Token="fixture%2Dkey"':
@@ -43,10 +44,14 @@ class Jellyfin(BaseHTTPRequestHandler):
                 "RunTimeTicks": 600_000_000,
                 "People": [{"Type": "Director", "Name": "Example Director"}],
                 "ImageTags": {"Primary": "v1"},
+                "BackdropImageTags": ["wide"] if offset else [],
             }
             data = json.dumps({"Items": [item], "TotalRecordCount": 2}).encode()
         elif url.path == "/jellyfin/Items/" + remote_id + "/Images/Primary":
             Jellyfin.poster_reads += 1
+            data = jpeg
+        elif url.path == "/jellyfin/Items/" + remote_id + "/Images/Backdrop/0":
+            Jellyfin.backdrop_reads += 1
             data = jpeg
         else:
             return self.send_error(404)
@@ -96,6 +101,9 @@ def check():
     assert fetch(movie["image"])[1] == jpeg
     assert fetch(remote["image"])[1] == jpeg
     assert Jellyfin.poster_reads == 1
+    image = link(movie).split("?")[0].replace("/msx/details/", "/media/backdrop/") + ".jpg"
+    assert fetch(image)[1] == jpeg == fetch(image)[1]
+    assert Jellyfin.backdrop_reads == 1
     details = json.dumps(get(link(movie)))
     assert "Jellyfin plot T" in details and "Example Director" in details
     assert "fixture-key" not in details
@@ -191,6 +199,19 @@ def check_settings(first):
     videos = get(next(item["data"] for item in menu if item["label"] == "Home videos"))
     assert videos["template"]["layout"] == "0,0,3,6"
     assert get(link(tile(videos, "Misc")))["template"]["layout"] == "0,0,3,6"
+    provider_status = api("get_ai_connection", {})[1]
+    if first:
+        assert provider_status == {"provider":"", "model":"", "has_key":False, "revision":0}
+        edit = {"provider":"gemini", "model":"", "api_key":"fixture-ai-key", "revision":0}
+        code, saved_ai = api("save_ai_connection", edit)
+        assert code == 200 and saved_ai["has_key"] and saved_ai["provider"] == "gemini"
+        assert "fixture-ai-key" not in json.dumps(saved_ai)
+        assert api("save_ai_connection", edit)[0] == 409
+        assert api("save_ai_connection", {"provider":"openai", "model":"", "api_key":None, "revision":1})[0] == 400
+    else:
+        assert provider_status["has_key"] and provider_status["provider"] == "gemini"
+        disconnect = {"provider":None,"model":"","api_key":None,"revision":1}
+        assert api("save_ai_connection", disconnect)[1]["has_key"] is False
     saved = api("get_connections", {})[1]
     jelly_url = saved["url"]
     assert jelly_url.endswith("/jellyfin") and saved["has_key"] and saved["mcp_enabled"]

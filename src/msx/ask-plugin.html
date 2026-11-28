@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Ask MediaCave</title>
+<script src="/msx/vendor/tvx-plugin.min.js" integrity="sha384-Aab+9m9xNk0cRW9xhb8X5RBzp4w7BrvxRGMr0BJ2ju/m1uAWcpdO1YxrTIkIvOgJ"></script>
+</head>
+<body>
+<script>
+(function () {
+    "use strict";
+    var active;
+    function post(path, data, done) {
+        var request = new XMLHttpRequest();
+        request.open("POST", path);
+        request.setRequestHeader("Content-Type", "application/json");
+        request.onload = function () { done(request); };
+        request.onerror = function () { done(request); };
+        request.send(JSON.stringify(data));
+    }
+    function waitForSearch(id) {
+        if (active !== id) return;
+        var request = new XMLHttpRequest();
+        request.open("GET", "/msx/ask-session/" + id);
+        request.timeout = 5000;
+        function retry() {
+            if (active === id) setTimeout(function () { waitForSearch(id); }, 1400);
+        }
+        request.onload = function () {
+            if (active !== id) return;
+            if (request.status === 200) {
+                active = null;
+                TVXInteractionPlugin.showContent(JSON.parse(request.responseText));
+            } else if (request.status === 404) {
+                active = null;
+            } else {
+                retry();
+            }
+        };
+        request.ontimeout = request.onerror = retry;
+        request.send();
+    }
+    function Handler() {
+        this.handleRequest = function (dataId, data, callback) {
+            active = null;
+            function openKeyboard(id) {
+                active = id;
+                var keyboard = location.origin + "/msx/ask.html#" + id;
+                callback({
+                    type: "pages",
+                    headline: "Ask MediaCave",
+                    pages: [{items: [
+                        {type: "button", layout: "0,1,5,1", label: "Speak or type", action: "link:" + keyboard},
+                        {type: "space", layout: "0,2,7,2", text: "Use the microphone on the TV keyboard or type your question. Select Search, then return here for the answer."},
+                        {type: "space", layout: "8,0,4,4", imageFiller: "fit", image: location.origin + "/msx/ask-qr/" + id},
+                        {type: "space", layout: "8,4,4,1", headline: "Use your phone", text: "Scan to ask from your phone."}
+                    ]}]
+                });
+                waitForSearch(id);
+            }
+            var follow = /^follow-([a-f0-9]{32})$/.exec(dataId);
+            if (follow) {
+                post("/msx/ask-session/" + follow[1] + "/follow-up", {}, function (request) {
+                    if (request.status === 204) openKeyboard(follow[1]);
+                    else callback({type:"pages",headline:"Search expired",items:[
+                        {title:"Start a new search",action:"content:request:interaction:new@" + location.origin + "/msx/ask-plugin.html"}
+                    ]});
+                });
+            } else {
+                post("/msx/ask-session", {shield: dataId === "shield"}, function (request) {
+                    if (request.status === 200) openKeyboard(JSON.parse(request.responseText).id);
+                    else callback(null);
+                });
+            }
+        };
+    }
+    TVXPluginTools.onReady(function () {
+        TVXInteractionPlugin.setupHandler(new Handler());
+        TVXInteractionPlugin.init();
+    });
+})();
+</script>
+</body>
+</html>

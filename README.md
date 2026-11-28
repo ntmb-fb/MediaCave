@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.10`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.0`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -66,6 +66,27 @@ MediaCave scans the mounted folders at startup and about every five minutes.
 Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
 MediaCave limits each preview to 60 seconds and each subtitle extraction to 15 minutes.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
+Media Station X opens **Home**. Select **Resume** to continue the featured title.
+**Continue Watching** includes movies and episodes with saved progress.
+**Recently Added** shows the eight latest movies by import date.
+The title details show icons for video resolution, codec, HDR, audio, and subtitles when available.
+Select **Media info** to see each track.
+
+On the LG or Shield, select **Ask MediaCave**, then **Speak or type**.
+Select the microphone on the TV keyboard if it is available. Speak a movie title or type it.
+Select **Search**, then return to Media Station X to see the results.
+To ask from your phone, scan the QR code on the TV and open the link.
+Dictate or type the question on the phone and select **Search**. The answer appears on the TV.
+You can also try “Find an unwatched thriller under two hours.”
+MediaCave uses the text from the TV keyboard to search the catalog on your NAS.
+
+For open-ended questions, open **Library settings → Ask MediaCave**.
+Select OpenAI, Claude, Gemini, or DeepSeek. Enter a developer API key and select **Save AI settings**.
+Leave **Model ID** empty to use the provider default.
+The selected provider receives your questions and relevant movie facts when you use Ask MediaCave.
+Select **Ask again** on a result page to keep the conversation going.
+Select **Local search** and save the settings to remove the API key.
+
 New movies appear in **Movies** and **Movies in VLC**.
 Select **Sort movies** to sort by title, release year, or date added in either direction.
 On a poster page, press the Media Station X menu button to find **Sort movies**.

@@ -74,7 +74,7 @@ impl Client {
         let mut offset = 0;
         loop {
             let path = format!(
-                "/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path,Genres,Overview,People,MediaSources&EnableUserData=false&EnableTotalRecordCount=true&EnableImageTypes=Primary&StartIndex={offset}&Limit=100&SortBy=SortName"
+                "/Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path,Genres,Overview,People,MediaSources&EnableUserData=false&EnableTotalRecordCount=true&EnableImageTypes=Primary,Backdrop&StartIndex={offset}&Limit=100&SortBy=SortName"
             );
             let page: Value = serde_json::from_slice(&self.get(&path, 16 * 1024 * 1024)?)?;
             let items = page["Items"].as_array().context("Missing Jellyfin items")?;
@@ -134,6 +134,7 @@ impl Client {
                     info,
                     id: item["Id"].as_str().context("Missing Jellyfin ID")?.into(),
                     tag: item["ImageTags"]["Primary"].as_str().map(str::to_owned),
+                    backdrop_tag: item["BackdropImageTags"][0].as_str().map(str::to_owned),
                 });
             }
             offset += items.len();
@@ -154,6 +155,7 @@ pub struct Movie {
     pub info: Value,
     pub id: String,
     pub tag: Option<String>,
+    pub backdrop_tag: Option<String>,
 }
 
 pub fn index_name(url: &str, key: &str) -> String {
@@ -213,11 +215,21 @@ pub fn library(cache: &Path, info: ConnectionInfo) -> Result<HashMap<String, Opt
 pub fn valid_id(id: &str) -> bool {
     (32..=36).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
-pub fn poster(info: ConnectionInfo, id: &str, dest: &Path) -> Result<()> {
-    ensure!(valid_id(id), "Invalid Jellyfin poster ID");
+#[derive(Clone, Copy)]
+pub(crate) enum ImageKind {
+    Poster,
+    Backdrop,
+}
+
+pub(crate) fn image(info: ConnectionInfo, id: &str, kind: ImageKind, dest: &Path) -> Result<()> {
+    ensure!(valid_id(id), "Invalid Jellyfin image ID");
     let client = Client::new(info)?.context("Jellyfin is unavailable")?;
+    let (image_path, width) = match kind {
+        ImageKind::Poster => ("Primary", 720),
+        ImageKind::Backdrop => ("Backdrop/0", 1280),
+    };
     let bytes = client.get(
-        &format!("/Items/{id}/Images/Primary?format=Jpg&maxWidth=720"),
+        &format!("/Items/{id}/Images/{image_path}?format=Jpg&maxWidth={width}"),
         5 * 1024 * 1024,
     )?;
     ensure!(bytes.starts_with(&[255, 216, 255]), "Invalid JPEG");

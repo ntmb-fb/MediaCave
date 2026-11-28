@@ -286,6 +286,23 @@ impl Scan<'_> {
                         })
                         .flatten()
                 });
+            let backdrop = [
+                "-fanart.jpg",
+                "-backdrop.jpg",
+                "-fanart.png",
+                "-backdrop.png",
+            ]
+            .iter()
+            .find_map(|suffix| by_name.get(&format!("{name}{suffix}")))
+            .or_else(|| {
+                single
+                    .then(|| {
+                        ["fanart.jpg", "backdrop.jpg", "fanart.png", "backdrop.png"]
+                            .iter()
+                            .find_map(|name| by_name.get(*name))
+                    })
+                    .flatten()
+            });
             let nfo = nfo.and_then(|p| metadata::nfo(p));
             let doc = nfo
                 .as_deref()
@@ -352,13 +369,22 @@ impl Scan<'_> {
             let mut details =
                 metadata::metadata(video, doc.as_ref(), &id, matched.map(|m| &m.info));
             let mut assets = json!({"video":path,"poster":poster.and_then(|p|p.strip_prefix(self.root).ok()),"subtitles":tracks.clone().unwrap_or_else(||json!({}))});
-            if poster.is_none()
-                && let Some(m) = matched
-                && jellyfin::valid_id(&m.id)
-                && let Some(tag) = &m.tag
-            {
-                assets["jellyfin_id"] = json!(m.id);
-                assets["jellyfin_tag"] = json!(&digest(tag)[..24]);
+            if let Some(backdrop) = backdrop {
+                assets["backdrop"] = json!(backdrop.strip_prefix(self.root)?);
+            }
+            if let Some(m) = matched.filter(|m| jellyfin::valid_id(&m.id)) {
+                if poster.is_none()
+                    && let Some(tag) = &m.tag
+                {
+                    assets["jellyfin_id"] = json!(m.id);
+                    assets["jellyfin_tag"] = json!(&digest(tag)[..24]);
+                }
+                if backdrop.is_none()
+                    && let Some(tag) = &m.backdrop_tag
+                {
+                    assets["jellyfin_id"] = json!(m.id);
+                    assets["jellyfin_backdrop_tag"] = json!(&digest(tag)[..24]);
+                }
             }
             if let Some(e) = episode {
                 details["series"] = e;

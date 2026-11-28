@@ -34,11 +34,14 @@ with tempfile.TemporaryDirectory() as tmp:
     template = json.loads(fixture.read_text())["movies"][0]
     manifest = root / "catalog.json"
     movies = [
-        dict(template, id=f"id-{i:04}", title=f"Movie {i:04}") for i in range(1726)
+        dict(template, id=f"id-{i:04}", title=f"Movie {i:04}", runtime_minutes=150) for i in range(1726)
     ]
     for i, movie in enumerate(movies):
         if i % 7:
             movie["year"] = 1990 + i % 30
+    movies[0]["genres"] = movies[1]["genres"] = ["Thriller"]
+    movies[0]["runtime_minutes"] = 75
+    movies[1]["runtime_minutes"] = 95
     manifest.write_text(json.dumps({"movies": movies, "albums": []}))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -67,6 +70,50 @@ with tempfile.TemporaryDirectory() as tmp:
             db.executemany("UPDATE movie_added SET added_at=? WHERE id=?", [
                 (m["added_at"], m["id"]) for m in movies
             ])
+        assert menu[0]["label"] == "Home" and menu[0]["focus"] and menu[0]["execute"]
+        assert menu[-1]["data"].startswith("request:interaction:shield@")
+        home = get(menu[0]["data"])["pages"][0]["items"]
+        assert {"Continue Watching", "Recently Added"} <= {item.get("headline") for item in home}
+        recent = [item["imageLabel"] for item in home if item.get("imageLabel")]
+        newest = sorted(movies, key=lambda m: -m["added_at"])[:8]
+        assert recent == [movie["title"] for movie in newest]
+        with sqlite3.connect(root / "db") as db:
+            db.executemany(
+                "INSERT INTO playback(profile,movie,position,duration,watched,session,last_played) VALUES ('household',?,60,120,?,'test',?)",
+                [("id-0000", 1, 99), ("id-0002", 0, 21), ("id-0003", 0, 22)],
+            )
+        home = get(menu[0]["data"])["pages"][0]["items"]
+        resumes = [item for item in home if item.get("type") == "default" and "execute:" in item.get("action", "")]
+        assert [item["imageLabel"] for item in resumes] == ["Movie 0003", "Movie 0002"]
+        assert all(item["progress"] == 0.5 for item in resumes)
+        assert any(item.get("label") == "Resume" and "/id-0003?" in item["action"] for item in home)
+        for shield in (True, False):
+            path = base + "/msx/ask-session"
+            with urlopen(Request(path, data=json.dumps({"shield": shield}).encode(),
+                                 headers={"Content-Type": "application/json"}), timeout=5) as response:
+                session = json.load(response)["id"]
+            with urlopen(base + "/msx/ask-qr/" + session, timeout=5) as response:
+                assert response.headers.get_content_type() == "image/png"
+                assert response.read(8) == b"\x89PNG\r\n\x1a\n"
+            url = path + "/" + session
+            with urlopen(url, timeout=5) as response:
+                assert response.status == 204
+            query = "Please find an unwatched thriller under two hours" if shield else "Find Movie 0002"
+            with urlopen(Request(url, data=json.dumps({"query": query}).encode(),
+                                 headers={"Content-Type": "application/json"}), timeout=5) as response:
+                assert response.status == 204
+            for attempt in range(100):
+                with urlopen(url, timeout=5) as response:
+                    if response.status == 200:
+                        results = json.load(response)
+                        break
+                time.sleep(.03)
+            else:
+                raise AssertionError("Speech search did not return")
+            follow, *hits = results["items"]
+            assert follow["title"] == "Ask again"
+            assert [item["title"] for item in hits] == ["Movie 0001" if shield else "Movie 0002"]
+            assert hits[0]["action"].endswith("shield=true" if shield else "shield=false")
         for label in ("Movies", "Movies in VLC"):
             listing = get(next(item["data"] for item in menu if item["label"] == label))
             assert "1726" in listing["headline"] and len(listing["items"]) < 672

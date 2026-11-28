@@ -136,6 +136,13 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         if method == "get_grid_display" {
             return Ok(grid_display(&db)?);
         }
+        if method == "get_ai_connection" {
+            return Ok(crate::assistant::status(&db)?);
+        }
+        if method == "save_ai_connection" {
+            return Ok(crate::assistant::save(&mut db, args)
+                .unwrap_or_else(|e| json!({"error":e.to_string()})));
+        }
         if method == "get_connections" {
             return Ok(crate::connections::status(&db)?);
         }

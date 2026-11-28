@@ -44,8 +44,12 @@ pub fn run(cmd: &mut Command, limit: Duration) -> Result<()> {
     }
 }
 pub fn probe(cmd: &mut Command) -> Result<serde_json::Value> {
+    probe_with_limit(cmd, PROBE)
+}
+
+pub fn probe_with_limit(cmd: &mut Command, limit: Duration) -> Result<serde_json::Value> {
     let mut output = tempfile::tempfile()?;
-    run(cmd.stdout(output.try_clone()?), PROBE)?;
+    run(cmd.stdout(output.try_clone()?), limit)?;
     let size = output.metadata()?.len();
     ensure!(size <= 4 * 1024 * 1024, "FFprobe output exceeds 4 MiB");
     output.rewind()?;

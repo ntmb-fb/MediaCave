@@ -1,12 +1,15 @@
 use axum::{
     Json,
-    extract::{Path, Query, Request, State},
+    extract::{Path as RoutePath, Query, Request, State},
     http::StatusCode,
     response::Response,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command};
+use std::{collections::BTreeSet, path::Path, process::Command, time::Duration};
+use tokio::sync::Semaphore;
+
+static PROBES: Semaphore = Semaphore::const_new(2);
 
 use crate::{
     catalog::{self, Movie},
@@ -15,8 +18,8 @@ use crate::{
     },
 };
 
-fn button(label: &str, icon: &str, action: String, layout: &str) -> Value {
-    json!({"type":"button","label":label,"icon":icon,"action":action,"layout":layout})
+fn button(label: &str, action: String, layout: &str) -> Value {
+    json!({"type":"button","label":label,"action":action,"layout":layout})
 }
 
 pub(crate) fn watched_action(base: &str, path: &str, watched: bool, season: Option<u32>) -> String {
@@ -39,7 +42,7 @@ pub(crate) struct WatchedQuery {
 
 pub(crate) async fn set_watched(
     State(app): App,
-    Path((kind, id, value)): Path<(String, String, bool)>,
+    RoutePath((kind, id, value)): RoutePath<(String, String, bool)>,
     Query(query): Query<WatchedQuery>,
 ) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
@@ -66,7 +69,7 @@ pub(crate) async fn set_watched(
     })
 }
 
-fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value {
+fn overview(movie: &Movie, poster: Option<String>, badges: &str, buttons: Vec<Value>) -> Value {
     let mut lines = Vec::new();
     if let Some(year) = movie.year {
         lines.push(year.to_string());
@@ -78,6 +81,9 @@ fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value
     let mut text = Vec::new();
     if !lines.is_empty() {
         text.push(lines.join(" · "));
+    }
+    if !badges.is_empty() {
+        text.push(badges.to_owned());
     }
     if let Some(plot) = &movie.overview {
         text.push(plot.clone());
@@ -112,11 +118,24 @@ fn overview(movie: &Movie, poster: Option<String>, buttons: Vec<Value>) -> Value
 
 pub(crate) async fn video(
     State(app): App,
-    Path(id): Path<String>,
+    RoutePath(id): RoutePath<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
+    let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
+    let video = files.video.clone();
+    let streams = if let Ok(permit) = PROBES.try_acquire() {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            probe(&video, Duration::from_secs(2))
+        })
+        .await
+        .map_err(internal)?
+        .ok()
+    } else {
+        None
+    };
+    let badges = media_badges(streams.as_ref(), files.subtitles.len());
     tokio::task::block_in_place(|| {
-        let files = movie_files(&app, &id)?;
         let db = app.database();
         let entry = catalog::entries(&db, &app.profile, Some(&id))
             .map_err(internal)?
@@ -138,16 +157,14 @@ pub(crate) async fn video(
             play.push_str(&format!("&subtitle={key}"));
         }
         let mut buttons = vec![
-            button(&label, "play-arrow", play, "0,5,4,1"),
+            button(&label, play, "0,5,4,1"),
             button(
                 "Media info",
-                "info",
                 format!("content:{}/msx/media-info/{id}", app.base),
                 "4,5,4,1",
             ),
             button(
                 watched_label(entry.playback.watched),
-                "check",
                 watched_action(
                     &app.base,
                     &format!("video/{id}"),
@@ -164,7 +181,7 @@ pub(crate) async fn video(
             {
                 launch.push_str(&format!("&subtitle={key}"));
             }
-            buttons.push(button("Play in VLC", "play-arrow", launch, "9,5,3,1"));
+            buttons.push(button("Play in VLC", launch, "9,5,3,1"));
             for (i, button) in buttons.iter_mut().enumerate() {
                 button["layout"] = json!(format!("{},5,3,1", i * 3));
             }
@@ -172,13 +189,13 @@ pub(crate) async fn video(
         let image = files
             .poster
             .map(|path| asset_url(&app, "poster", &id, &path));
-        Ok(Json(overview(&entry.movie, image, buttons)))
+        Ok(Json(overview(&entry.movie, image, &badges, buttons)))
     })
 }
 
 pub(crate) async fn show(
     State(app): App,
-    Path(id): Path<String>,
+    RoutePath(id): RoutePath<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
@@ -206,10 +223,10 @@ pub(crate) async fn show(
         Ok(Json(overview(
             &info,
             image,
+            "",
             vec![
                 button(
                     "Seasons",
-                    "list",
                     format!(
                         "content:{}/msx/show/{id}?player={}",
                         app.base,
@@ -219,7 +236,6 @@ pub(crate) async fn show(
                 ),
                 button(
                     watched_label(all_watched),
-                    "check",
                     watched_action(&app.base, &format!("show/{id}"), all_watched, None),
                     "6,5,6,1",
                 ),
@@ -230,7 +246,7 @@ pub(crate) async fn show(
 
 pub(crate) async fn show_poster(
     State(app): App,
-    Path(id): Path<String>,
+    RoutePath(id): RoutePath<String>,
     req: Request,
 ) -> ApiResult<Response> {
     let (relative, path) = tokio::task::block_in_place(|| -> ApiResult<_> {
@@ -253,10 +269,82 @@ pub(crate) async fn show_poster(
     serve_asset(&relative, &path, req).await
 }
 
-fn probe(path: PathBuf) -> anyhow::Result<Value> {
-    crate::media_command::probe(Command::new("ffprobe").args(["-v","error","-show_entries",
+fn probe(path: &Path, limit: Duration) -> anyhow::Result<Value> {
+    crate::media_command::probe_with_limit(Command::new("ffprobe").args(["-v","error","-show_entries",
         "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
-        "-of","json"]).arg(path))
+        "-of","json"]).arg(path),limit)
+}
+
+fn codec_label(codec: &str) -> String {
+    match codec {
+        "ac3" => "Dolby Digital".into(),
+        "eac3" => "Dolby Digital Plus".into(),
+        "truehd" => "Dolby TrueHD".into(),
+        "subrip" => "SubRip".into(),
+        "h264" => "H.264".into(),
+        _ => codec.to_ascii_uppercase(),
+    }
+}
+
+fn media_badges(info: Option<&Value>, prepared_subtitles: usize) -> String {
+    let streams = info
+        .and_then(|data| data["streams"].as_array())
+        .into_iter()
+        .flatten();
+    let mut video = Vec::new();
+    let mut audio = BTreeSet::new();
+    let mut embedded_subtitles = 0;
+    for stream in streams {
+        let codec = stream["codec_name"].as_str();
+        match stream["codec_type"].as_str() {
+            Some("video") if stream["disposition"]["attached_pic"] != 1 && video.is_empty() => {
+                if let (Some(w), Some(h)) = (stream["width"].as_u64(), stream["height"].as_u64()) {
+                    let resolution = if w >= 7500 || h >= 4000 {
+                        "8K".into()
+                    } else if w >= 3800 || h >= 2100 {
+                        "4K".into()
+                    } else if w >= 1850 || h >= 1050 {
+                        "1080p".into()
+                    } else if w >= 1200 || h >= 700 {
+                        "720p".into()
+                    } else {
+                        format!("{w} × {h}")
+                    };
+                    video.push(resolution);
+                }
+                video.extend(codec.map(codec_label));
+                match stream["color_transfer"].as_str() {
+                    Some("smpte2084") => video.push("HDR (PQ)".into()),
+                    Some("arib-std-b67") => video.push("HDR (HLG)".into()),
+                    _ => {}
+                }
+            }
+            Some("audio") => {
+                if let Some(codec) = codec {
+                    audio.insert(codec_label(codec));
+                }
+            }
+            Some("subtitle") => embedded_subtitles += 1,
+            _ => {}
+        }
+    }
+    let mut badges = Vec::new();
+    if !video.is_empty() {
+        badges.push(format!(
+            "{{ico:msx-white:high-quality}} {}",
+            video.join(" · ")
+        ));
+    }
+    if !audio.is_empty() {
+        badges.push(format!(
+            "{{ico:msx-white:volume-up}} {}",
+            audio.into_iter().collect::<Vec<_>>().join(" / ")
+        ));
+    }
+    if prepared_subtitles > 0 || embedded_subtitles > 0 {
+        badges.push("{ico:msx-white:subtitles} Subtitles".into());
+    }
+    badges.join("   ")
 }
 
 fn language(code: &str) -> &str {
@@ -271,19 +359,7 @@ fn language(code: &str) -> &str {
 
 fn stream_text(s: &Value) -> Option<(&'static str, String)> {
     let codec = s["codec_name"].as_str().unwrap_or("unknown");
-    let label = match codec {
-        "ac3" => "Dolby Digital",
-        "eac3" => "Dolby Digital Plus",
-        "subrip" => "SubRip",
-        "truehd" => "Dolby TrueHD",
-        _ => codec,
-    };
-    let codec = if label == codec {
-        codec.to_ascii_uppercase()
-    } else {
-        label.to_string()
-    };
-    let mut parts = vec![codec];
+    let mut parts = vec![codec_label(codec)];
     let kind = match s["codec_type"].as_str()? {
         "video" if s["disposition"]["attached_pic"] != 1 => {
             if let (Some(w), Some(h)) = (s["width"].as_u64(), s["height"].as_u64()) {
@@ -322,7 +398,10 @@ fn stream_text(s: &Value) -> Option<(&'static str, String)> {
     Some((kind, parts.join(" · ")))
 }
 
-pub(crate) async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub(crate) async fn media_info(
+    State(app): App,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<Json<Value>> {
     let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
     let name = files
         .video
@@ -330,11 +409,10 @@ pub(crate) async fn media_info(State(app): App, Path(id): Path<String>) -> ApiRe
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = PROBES.acquire().await.map_err(internal)?;
     let info = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        probe(files.video)
+        probe(&files.video, crate::media_command::PROBE)
     })
     .await
     .map_err(internal)?;

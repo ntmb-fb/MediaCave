@@ -21,6 +21,7 @@ struct Manifest {
 struct MovieInput {
     file: PathBuf,
     poster: Option<PathBuf>,
+    backdrop: Option<PathBuf>,
     #[serde(default)]
     subtitles: Vec<SubtitleInput>,
     #[serde(flatten)]
@@ -63,10 +64,12 @@ pub struct MovieFiles {
     pub series: bool,
     pub jellyfin_id: Option<String>,
     pub jellyfin_tag: Option<String>,
+    pub jellyfin_backdrop_tag: Option<String>,
     #[serde(default)]
     pub sidecars: BTreeMap<String, Subtitle>,
     pub video: PathBuf,
     pub poster: Option<PathBuf>,
+    pub backdrop: Option<PathBuf>,
     pub subtitles: BTreeMap<String, Subtitle>,
 }
 
@@ -148,6 +151,17 @@ impl Library {
                     path.display()
                 );
             }
+            let backdrop = item
+                .backdrop
+                .map(|path| media_path(&root, &path))
+                .transpose()?;
+            if let Some(path) = &backdrop {
+                ensure!(
+                    path.is_file() && is_photo(path),
+                    "Unsupported backdrop: {}",
+                    path.display()
+                );
+            }
             let mut subtitles = BTreeMap::new();
             for track in item.subtitles {
                 ensure!(
@@ -179,9 +193,11 @@ impl Library {
                     series: false,
                     jellyfin_id: None,
                     jellyfin_tag: None,
+                    jellyfin_backdrop_tag: None,
                     sidecars: BTreeMap::new(),
                     video,
                     poster,
+                    backdrop,
                     subtitles,
                 },
             );
@@ -325,7 +341,18 @@ pub fn open_pilot(
              PRIMARY KEY (profile, movie)
          );",
     )?;
-    let transaction = db.transaction()?;
+    let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let has_last_played: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('playback') WHERE name='last_played')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_last_played {
+        transaction.execute(
+            "ALTER TABLE playback ADD COLUMN last_played INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     transaction.execute("INSERT OR IGNORE INTO profiles VALUES (?1)", [profile])?;
     for (id, files) in &library.movies {
         let needs_date: bool = transaction.query_row(
@@ -431,6 +458,7 @@ pub fn save_playback(
          SET position = CASE WHEN ?6 THEN 0 WHEN ?4 > 0 THEN ?4 ELSE position END,
              duration = COALESCE(?5, duration),
              watched = watched OR ?6,
+             last_played = CASE WHEN ?4 > 0 OR ?6 THEN cast(unixepoch('subsec') * 1000 AS INTEGER) ELSE last_played END,
              session = CASE WHEN ?6 THEN '' ELSE session END
          WHERE profile = ?1 AND movie = ?2 AND session = ?3",
         params![profile, id, session, position, duration, ended],

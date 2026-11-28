@@ -1,7 +1,10 @@
+mod ask;
+mod assistant;
 mod cache;
 mod catalog;
 mod connections;
 mod details;
+mod home;
 mod importer;
 mod mcp;
 mod media_command;

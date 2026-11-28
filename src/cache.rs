@@ -20,7 +20,10 @@ static PREVIEW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(personal-[0-9a-f]{32})-([0-9]+-[-]?[0-9]+)-(360|3840)\.jpg$").unwrap()
 });
 static ART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:library-[0-9a-f]{64}\.json|[0-9a-fA-F-]{32,36}-[0-9a-f]{24}\.jpg)$").unwrap()
+    Regex::new(
+        r"^(?:library-[0-9a-f]{64}\.json|[0-9a-fA-F-]{32,36}-[0-9a-f]{24}(?:-backdrop)?\.jpg)$",
+    )
+    .unwrap()
 });
 
 fn visit(dir: &Path, mut f: impl FnMut(fs::DirEntry, &str) -> Result<()>) -> Result<()> {
@@ -88,8 +91,16 @@ fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
         }
         Ok(())
     })?;
-    let mut art=db.prepare("SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_tag')||'.jpg' FROM film_assets WHERE assets->>'jellyfin_tag' IS NOT NULL")?
-        .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+    let mut art = db
+        .prepare(
+            "SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_tag')||'.jpg'
+         FROM film_assets WHERE assets->>'jellyfin_tag' IS NOT NULL
+         UNION ALL
+         SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_backdrop_tag')||'-backdrop.jpg'
+         FROM film_assets WHERE assets->>'jellyfin_backdrop_tag' IS NOT NULL",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
     let (url, key): (String, String) = db.query_row(
         "SELECT url,api_key FROM server_connections WHERE id=1",
         [],

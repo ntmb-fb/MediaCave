@@ -28,6 +28,23 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <label for="apiKey">Jellyfin API key</label><div class="bar"><input id="apiKey" type="password" autocomplete="off"></div>
 <div class="bar"><button id="saveConnection" class="primary" disabled>Save Jellyfin</button><button id="disconnect" type="button" hidden>Disconnect</button><small id="connectionStatus" role="status"></small></div>
 </form></article>
+<article style="margin-top: 16px">
+<form id="aiSettings">
+<h2>Ask MediaCave</h2>
+<p>With an API key, Ask MediaCave sends your question and relevant movie information to the selected provider.</p>
+<div class="bar">
+<label for="aiProvider">Provider</label>
+<select id="aiProvider" disabled>
+<option value="">Local search</option><option value="openai">OpenAI</option><option value="claude">Claude</option><option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option>
+</select>
+</div>
+<div id="aiFields" hidden>
+<label for="aiModel">Model ID</label><div class="bar"><input id="aiModel" maxlength="160" spellcheck="false" placeholder="Use provider default"></div>
+<label for="aiKey">Provider API key</label><div class="bar"><input id="aiKey" type="password" maxlength="4096" autocomplete="off"></div>
+</div>
+<div class="bar"><button id="saveAi" class="primary" disabled>Save AI settings</button><small id="aiStatus" role="status"></small></div>
+</form>
+</article>
 <p id="emptySources" hidden>Mount a media share in Container Manager to choose folders here.</p>
 <div id="panel" hidden>
 <div class="bar"><label for="sources">Media source</label><select id="sources"></select><small id="mount"></small></div>
@@ -117,6 +134,37 @@ gridDisplay.onsubmit=async e=>{
 };
 call('get_grid_display').then(data=>{showGridDisplay(data);setGridControls(false);})
  .catch(error=>{el('gridDisplayStatus').textContent=error.message;});
+let aiSettings;
+function showAiSettings(data){
+ aiSettings=data;
+ el('aiProvider').value=data.provider;
+ el('aiFields').hidden=!data.provider;
+ el('aiModel').value=data.model;
+ el('aiKey').value='';
+ el('aiKey').placeholder=data.has_key?'Saved key':'Enter the provider API key';
+ el('aiProvider').disabled=false;
+ el('saveAi').disabled=false;
+}
+el('aiProvider').onchange=()=>{
+ const original=el('aiProvider').value===aiSettings.provider;
+ el('aiFields').hidden=!el('aiProvider').value;
+ el('aiModel').value=original?aiSettings.model:'';
+ el('aiKey').value='';
+ el('aiKey').placeholder=original&&aiSettings.has_key?'Saved key':'Enter the provider API key';
+};
+el('aiSettings').onsubmit=async event=>{
+ event.preventDefault();
+ el('saveAi').disabled=true;
+ el('aiProvider').disabled=true;
+ try{
+  const data=await call('save_ai_connection',{provider:el('aiProvider').value||null,
+    model:el('aiModel').value,api_key:el('aiKey').value||null,revision:aiSettings.revision});
+  showAiSettings(data);
+  el('aiStatus').textContent=data.has_key?'Saved. Open Ask MediaCave on your TV.':'Saved. Ask MediaCave uses local search.';
+ }catch(error){el('aiStatus').textContent=error.message;}
+ finally{el('saveAi').disabled=false;el('aiProvider').disabled=false;}
+};
+call('get_ai_connection').then(showAiSettings).catch(error=>{el('aiStatus').textContent=error.message;});
 function displayConnection(data){
  connections=data;el('serverUrl').value=data.url;el('apiKey').value='';
  el('apiKey').placeholder=data.has_key?'Saved key':'Enter the key from Jellyfin';

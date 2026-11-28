@@ -29,15 +29,15 @@ def play(player):
 
 
 lg_menu = json.loads(request("/msx/menu.json?platform=webos")[1])["menu"]
-assert [item["label"] for item in lg_menu] == ["Movies", "Photos"]
-lg_movies = json.loads(request(lg_menu[0]["data"].removeprefix(base))[1])["items"]
+assert [item["label"] for item in lg_menu] == ["Home", "Movies", "Photos", "Ask MediaCave"]
+lg_movies = json.loads(request(lg_menu[1]["data"].removeprefix(base))[1])["items"]
 assert {"Baseline", "Two Tracks"} <= {item["title"] for item in lg_movies}
 
 for platform in ("android", "firetv"):
     menu = json.loads(request("/msx/menu.json?platform=" + platform)[1])["menu"]
-    assert [item["label"] for item in menu] == ["Movies", "Movies in VLC", "Photos"]
+    assert [item["label"] for item in menu] == ["Home", "Movies", "Movies in VLC", "Photos", "Ask MediaCave"]
 
-    movies = json.loads(request(menu[0]["data"].removeprefix(base))[1])["items"]
+    movies = json.loads(request(menu[1]["data"].removeprefix(base))[1])["items"]
     baseline = next(item for item in movies if item["title"] == "Baseline")
     details = json.loads(
         request(baseline["action"].removeprefix("content:" + base))[1]
@@ -68,6 +68,10 @@ buttons = json.loads(request(detail_url.path + "?" + detail_url.query)[1])["page
 ]
 assert buttons[0]["action"].endswith(f"/msx/play/{movie_id}?player=html5x")
 assert buttons[1]["label"] == "Media info"
+summary = next(item["text"] for item in buttons if "text" in item)
+assert "{ico:msx-white:high-quality}" in summary and "H.264" in summary
+assert "{ico:msx-white:volume-up}" in summary and "DTS" in summary and "Dolby Digital" in summary
+assert "{ico:msx-white:subtitles}" in summary
 tracks = json.loads(
     request(urlsplit(buttons[1]["action"].removeprefix("content:")).path)[1]
 )["items"]
@@ -107,6 +111,10 @@ assert (
     == 204
 )
 assert play("html5x")["data"]["properties"]["resume:position"] == "32"
+home = json.loads(request(lg_menu[0]["data"].removeprefix(base))[1])["pages"][0]["items"]
+feature = next(item for item in home if item.get("label") == "Resume")
+assert feature["action"].endswith(f"/msx/play/{movie_id}?player=html5x")
+assert any(item.get("imageLabel") == "Test Film" and "progress" in item for item in home)
 print(
     "Imported movie verified: three LG subtitle languages, original bytes, and LG → VLC → LG resume."
 )
