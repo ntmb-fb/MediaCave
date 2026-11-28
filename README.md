@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.2`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.3`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -64,14 +64,14 @@ For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, 
 
 MediaCave scans the mounted folders at startup and on the schedule configured under **Library settings → Performance** (every 30 minutes by default).
 Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
-You can also toggle background embedded subtitle extraction and photo preview worker concurrency in **Library settings → Performance** to reduce NAS CPU usage.
-MediaCave limits each preview to 60 seconds and each subtitle extraction to 15 minutes.
+You can also tune the library rescan interval and preview worker concurrency in **Library settings → Performance** to keep NAS CPU and memory usage low.
+MediaCave limits each home-video or photo preview to 60 seconds and does not run `ffmpeg`/`ffprobe` on movies or TV series.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 Media Station X opens **Home**. Select **Resume** to continue the featured title.
 **Continue Watching** includes movies and episodes with saved progress.
 **Recently Added** shows the eight latest movies by import date.
-The title details show icons for video resolution, codec, HDR, audio, and subtitles when available.
-Select **Media info** to see each track.
+The title details show subtitle badges when captions are available.
+Select **Media info** to see the file, container, size, and available subtitle tracks.
 
 On the LG or Shield, select **Ask MediaCave**, then **Speak or type**.
 Select the microphone on the TV keyboard if it is available. Speak a movie title or type it.
@@ -101,30 +101,25 @@ The importer reads local movie NFO files and poster images when available.
 It skips Synology metadata, extras folders, and files already mounted in the pilot.
 The saved position follows the movie ID across scans and restarts.
 
-MediaCave checks adjacent SRT and WebVTT files and embedded text tracks for Danish, English, and Vietnamese.
+MediaCave checks adjacent SRT and WebVTT files for Danish, English, and Vietnamese.
 Name sidecars like `Movie (2020).da.srt`, `Movie (2020).en.sdh.srt`, or `Movie (2020).vi.vtt`.
 Use UTF-8 or UTF-16 with a byte order mark. Matching files in a `Subs` or `Subtitles` folder also work.
-The importer prefers a sidecar for each language and keeps separate forced and SDH choices when identified.
-FFmpeg reads one movie at a time to prepare missing text tracks. The first pass can take several hours.
-As the worker prepares captions, they appear in the subtitle options during playback.
-Image subtitles, untagged subtitles, and languages absent from local sources need a matching text sidecar.
-Add a sidecar to the share for the next scan. The worker stores prepared subtitles beside the database in the state volume.
+MediaCave stores prepared subtitles beside the database in the state volume without running FFmpeg or FFprobe on your movies or TV episodes.
+If a movie has no subtitles yet, open its Details page on the TV and select **Fetch subtitles** to search OpenSubtitles (primary) and Subdl (fallback) for Danish, Vietnamese, and English on demand.
 
-The Rust server runs the importers in background threads and prepares subtitles for one file at a time across both libraries. The Docker image includes FFprobe, FFmpeg and ImageMagick. For a native install, provide these tools and the ImageMagick decoders for your photo formats.
+The Rust server runs the folder scanner in background threads. The Docker image includes FFmpeg (used only for Home video thumbnails) and ImageMagick (used for photo thumbnails). For a native install, provide these tools and the ImageMagick decoders for your photo formats.
 For a mount at a different path, set `MEDIACAVE_FILM_DIR` to that directory.
 The importer reads original movie files. Both TVs continue to stream those files through MediaCave.
 
-## Fill missing movie information with Jellyfin
+## Fill missing posters and metadata with TMDB
 
 1. Open `/settings` at the MediaCave base URL.
-2. Under **Jellyfin**, enter the server URL. For example, enter `http://192.168.8.26:8096` if Jellyfin uses that address.
-3. Create an API key in the Jellyfin dashboard. Enter the key in **Jellyfin API key**.
-4. Select **Save Jellyfin**. MediaCave applies the change while it runs.
-   To stop enrichment, select **Disconnect**.
+2. Under **TMDB**, enter a TMDB API key or Read Access Token.
+3. Select **Save TMDB**. MediaCave matches movies and TV shows locally, caches metadata in SQLite, and downloads requested posters and backdrops on demand.
+   To stop TMDB lookups, select **Disconnect**.
+4. Under **Subtitles**, optionally enter an **OpenSubtitles API key** and/or **Subdl API key** for the manual **Fetch subtitles** button on Movie Details.
 
-MediaCave stores these settings in the state volume. On the first upgrade, it imports existing container values from `MEDIACAVE_JELLYFIN_URL` and `MEDIACAVE_JELLYFIN_API_KEY`.
-MediaCave matches movie paths across the two libraries. It reads local NFO fields and posters first.
-It fills missing fields from Jellyfin and caches requested Jellyfin posters in the state volume.
+MediaCave reads local NFO fields and local images (`poster.jpg`, `folder.jpg`, `-poster.jpg`, `fanart.jpg`, etc.) first, then fills missing posters, backdrops, and details from TMDB.
 The TVs stream the original files from MediaCave.
 
 ## Browse photos and home videos

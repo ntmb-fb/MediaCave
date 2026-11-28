@@ -22,11 +22,17 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 </form>
 </article>
 <article style="margin-top: 16px">
-<form id="jellyfin"><h2>Jellyfin</h2>
-<p>Fill missing movie information and posters from your Jellyfin library.</p>
-<label for="serverUrl">Server URL</label><div class="bar"><input id="serverUrl" type="url" placeholder="http://192.168.8.26:8096" required></div>
-<label for="apiKey">Jellyfin API key</label><div class="bar"><input id="apiKey" type="password" autocomplete="off"></div>
-<div class="bar"><button id="saveConnection" class="primary" disabled>Save Jellyfin</button><button id="disconnect" type="button" hidden>Disconnect</button><small id="connectionStatus" role="status"></small></div>
+<form id="tmdb"><h2>TMDB</h2>
+<p>Fill missing movie and TV show posters, backdrops, and metadata from TMDB.</p>
+<label for="tmdbKey">TMDB API key or Read Access Token</label><div class="bar"><input id="tmdbKey" type="password" maxlength="4096" autocomplete="off"></div>
+<div class="bar"><button id="saveTmdb" class="primary" disabled>Save TMDB</button><button id="disconnectTmdb" type="button" hidden>Disconnect</button><small id="tmdbStatus" role="status"></small></div>
+</form></article>
+<article style="margin-top: 16px">
+<form id="subtitles"><h2>Subtitles</h2>
+<p>Used only when you click <strong>Fetch subtitles</strong> on a movie’s Details screen (Danish, Vietnamese, English).</p>
+<label for="openSubtitlesKey">OpenSubtitles API key (primary)</label><div class="bar"><input id="openSubtitlesKey" type="password" maxlength="4096" autocomplete="off"></div>
+<label for="subdlKey">Subdl API key (fallback)</label><div class="bar"><input id="subdlKey" type="password" maxlength="4096" autocomplete="off"></div>
+<div class="bar"><button id="saveSubtitles" class="primary" disabled>Save subtitle providers</button><button id="clearSubtitles" type="button" hidden>Clear keys</button><small id="subtitlesStatus" role="status"></small></div>
 </form></article>
 <article style="margin-top: 16px">
 <form id="aiSettings">
@@ -47,11 +53,9 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 </article>
 <article style="margin-top: 16px">
 <form id="performance"><h2>Performance</h2>
-<p>Tune background scanning and preview concurrency to reduce NAS CPU and memory usage.</p>
+<p>Tune background scanning and preview concurrency to keep NAS CPU and memory usage low.</p>
 <div class="bar"><label for="scanInterval">Library rescan interval</label><select id="scanInterval" disabled><option value="5">Every 5 minutes</option><option value="15">Every 15 minutes</option><option value="30" selected>Every 30 minutes</option><option value="60">Every hour</option><option value="180">Every 3 hours</option><option value="360">Every 6 hours</option></select></div>
-<div class="bar"><input id="extractEmbedded" type="checkbox" style="height:19px;width:19px;accent-color:#a6eeb9" disabled><label for="extractEmbedded">Extract embedded subtitles in background</label></div>
-<small>Turn off to use only adjacent .srt/.vtt files and keep NAS CPU near idle.</small>
-<div class="bar"><label for="previewWorkers">Photo preview workers</label><select id="previewWorkers" disabled><option value="1" selected>1 worker (Low CPU &amp; RAM)</option><option value="2">2 workers (Faster browsing)</option></select></div>
+<div class="bar"><label for="previewWorkers">Home video &amp; photo preview workers</label><select id="previewWorkers" disabled><option value="1" selected>1 worker (Low CPU &amp; RAM)</option><option value="2">2 workers (Faster browsing)</option></select></div>
 <div class="bar"><button id="savePerformance" class="primary" disabled>Save performance</button><small id="performanceStatus" role="status"></small></div>
 </form>
 </article>
@@ -179,14 +183,12 @@ call('get_ai_connection').then(showAiSettings).catch(error=>{el('aiStatus').text
 let perfSettings;
 function setPerfControls(disabled){
  el('scanInterval').disabled=disabled;
- el('extractEmbedded').disabled=disabled;
  el('previewWorkers').disabled=disabled;
  el('savePerformance').disabled=disabled;
 }
 function showPerformance(data){
  perfSettings=data;
  el('scanInterval').value=String(data.scan_interval_minutes);
- el('extractEmbedded').checked=!!data.extract_embedded_subtitles;
  el('previewWorkers').value=String(data.preview_workers);
  setPerfControls(false);
 }
@@ -198,7 +200,6 @@ el('performance').onsubmit=async event=>{
  try{
   const data=await call('save_performance_settings',{
    scan_interval_minutes:Number(el('scanInterval').value),
-   extract_embedded_subtitles:el('extractEmbedded').checked,
    preview_workers:Number(el('previewWorkers').value),
    revision:perfSettings.revision
   });
@@ -208,22 +209,51 @@ el('performance').onsubmit=async event=>{
 };
 call('get_performance_settings').then(showPerformance).catch(error=>{el('performanceStatus').textContent=error.message;});
 function displayConnection(data){
- connections=data;el('serverUrl').value=data.url;el('apiKey').value='';
- el('apiKey').placeholder=data.has_key?'Saved key':'Enter the key from Jellyfin';
- el('disconnect').hidden=!data.url&&!data.has_key;el('saveConnection').disabled=false;
+ connections=data;
+ el('tmdbKey').value='';
+ el('tmdbKey').placeholder=data.tmdb_has_key?'Saved key':'Enter your TMDB API key or v4 token';
+ el('disconnectTmdb').hidden=!data.tmdb_has_key;
+ el('saveTmdb').disabled=false;
+ if(data.tmdb_has_key){
+  el('tmdbStatus').textContent=data.movies_total?'Connected · '+data.tmdb_matched+' of '+data.movies_total+' movies matched':'Connected · waiting for library scan';
+ }else{
+  el('tmdbStatus').textContent='Not connected';
+ }
+ el('openSubtitlesKey').value='';
+ el('openSubtitlesKey').placeholder=data.opensubtitles_has_key?'Saved key':'Enter OpenSubtitles API key';
+ el('subdlKey').value='';
+ el('subdlKey').placeholder=data.subdl_has_key?'Saved key':'Enter Subdl API key';
+ el('clearSubtitles').hidden=!data.opensubtitles_has_key&&!data.subdl_has_key;
+ el('saveSubtitles').disabled=false;
  el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;el('saveMcp').disabled=false;
  el('mcpStatus').textContent=data.mcp_enabled?'MCP access enabled':'MCP access disabled';
 }
-async function saveConnection(disconnect){
- el('saveConnection').disabled=true;el('disconnect').disabled=true;
+async function saveTmdb(disconnect){
+ el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;
  try{
- const data=await call('save_jellyfin',{revision:connections.revision,url:disconnect?'':el('serverUrl').value,api_key:disconnect?null:el('apiKey').value||null});
- displayConnection(data);el('connectionStatus').textContent=disconnect?'Disconnected.':'Saved. The movie importer will use this connection.';
- }catch(e){el('connectionStatus').textContent=e.message;}
- finally{el('saveConnection').disabled=false;el('disconnect').disabled=false;}
+  const data=await call('save_tmdb',{revision:connections.tmdb_revision,api_key:disconnect?'':el('tmdbKey').value});
+  displayConnection(data);
+  el('tmdbStatus').textContent=disconnect?'Disconnected.':(data.tmdb_has_key?'Saved. TMDB lookup runs on next scan.':'Not connected');
+ }catch(e){el('tmdbStatus').textContent=e.message;}
+ finally{el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;}
 }
-el('jellyfin').onsubmit=e=>{e.preventDefault();saveConnection(false);};
-el('disconnect').onclick=()=>saveConnection(true);
+el('tmdb').onsubmit=e=>{e.preventDefault();saveTmdb(false);};
+el('disconnectTmdb').onclick=()=>saveTmdb(true);
+async function saveSubtitles(clear){
+ el('saveSubtitles').disabled=true;el('clearSubtitles').disabled=true;
+ try{
+  const data=await call('save_subtitles_providers',{
+   revision:connections.subtitles_revision,
+   opensubtitles_api_key:clear?'':(el('openSubtitlesKey').value||null),
+   subdl_api_key:clear?'':(el('subdlKey').value||null)
+  });
+  displayConnection(data);
+  el('subtitlesStatus').textContent=clear?'Cleared.':(data.opensubtitles_has_key||data.subdl_has_key?'Saved subtitle provider keys.':'No subtitle provider configured.');
+ }catch(e){el('subtitlesStatus').textContent=e.message;}
+ finally{el('saveSubtitles').disabled=false;el('clearSubtitles').disabled=false;}
+}
+el('subtitles').onsubmit=e=>{e.preventDefault();saveSubtitles(false);};
+el('clearSubtitles').onclick=()=>saveSubtitles(true);
 async function saveMcp(disable){
  el('saveMcp').disabled=true;el('disableMcp').disabled=true;
  try{

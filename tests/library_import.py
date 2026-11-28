@@ -1,5 +1,6 @@
-"""Check whole-library enrichment and personal media through the TV routes."""
+"""Check TMDB enrichment, manual subtitle fetching, personal folders and TV routes."""
 
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -17,47 +19,139 @@ from urllib.request import Request, urlopen
 
 binary, media, catalog = [Path(p).resolve() for p in sys.argv[1:]]
 jpeg = next((media / "Album").glob("*.jpg")).read_bytes()
-remote_id = "a" * 32
+poster_path = "/examplePoster01.jpg"
+backdrop_path = "/exampleBackdrop01.jpg"
+tmdb_id = 550
 
 
-class Jellyfin(BaseHTTPRequestHandler):
+def make_zip(name, text):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(name, text.encode("utf-8"))
+    return buf.getvalue()
+
+
+vi_zip = make_zip("example.vi.srt", "1\n00:00:01,000 --> 00:00:03,000\nXin chao\n")
+
+
+class Providers(BaseHTTPRequestHandler):
     offline = False
     poster_reads = 0
     backdrop_reads = 0
+    subtitle_searches = 0
 
     def do_GET(self):
-        if self.headers.get("Authorization") != 'MediaBrowser Token="fixture%2Dkey"':
-            return self.send_error(401)
-        url = urlsplit(self.path)
         if self.offline:
             return self.send_error(503)
-        if url.path == "/jellyfin/Items":
-            offset = int(parse_qs(url.query)["StartIndex"][0])
-            folder = ["A", "T"][offset]
-            item = {
-                "Id": remote_id if offset else "b" * 32,
-                "Name": "Jellyfin title " + folder,
-                "Overview": "Jellyfin plot " + folder,
-                "Path": f"/other/container/movies/{folder}/Example (2020).mp4",
-                "Genres": ["Drama"],
-                "ProductionYear": 2020,
-                "RunTimeTicks": 600_000_000,
-                "People": [{"Type": "Director", "Name": "Example Director"}],
-                "ImageTags": {"Primary": "v1"},
-                "BackdropImageTags": ["wide"] if offset else [],
-            }
-            data = json.dumps({"Items": [item], "TotalRecordCount": 2}).encode()
-        elif url.path == "/jellyfin/Items/" + remote_id + "/Images/Primary":
-            Jellyfin.poster_reads += 1
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path == "/tmdb/search/movie":
+            assert query.get("api_key") == ["fixture-tmdb-key"]
+            q = query.get("query", [""])[0]
+            if "Example" in q or "Local" in q:
+                data = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "id": tmdb_id,
+                                "title": "TMDB Example",
+                                "release_date": "2020-01-01",
+                            }
+                        ]
+                    }
+                ).encode()
+            else:
+                data = b'{"results":[]}'
+        elif url.path == f"/tmdb/movie/{tmdb_id}":
+            assert query.get("api_key") == ["fixture-tmdb-key"]
+            data = json.dumps(
+                {
+                    "id": tmdb_id,
+                    "imdb_id": "tt0137523",
+                    "title": "TMDB title",
+                    "overview": "TMDB plot",
+                    "release_date": "2020-05-01",
+                    "runtime": 100,
+                    "genres": [{"name": "Drama"}],
+                    "poster_path": poster_path,
+                    "backdrop_path": backdrop_path,
+                    "credits": {
+                        "crew": [{"job": "Director", "name": "Example Director"}],
+                        "cast": [{"name": "Example Actor"}],
+                    },
+                }
+            ).encode()
+        elif url.path == "/tmdb/search/tv":
+            data = b'{"results":[]}'
+        elif url.path == f"/tmdbi/w500{poster_path}":
+            Providers.poster_reads += 1
             data = jpeg
-        elif url.path == "/jellyfin/Items/" + remote_id + "/Images/Backdrop/0":
-            Jellyfin.backdrop_reads += 1
+        elif url.path == f"/tmdbi/w1280{backdrop_path}":
+            Providers.backdrop_reads += 1
             data = jpeg
+        elif url.path == "/os/subtitles":
+            assert self.headers.get("Api-Key") == "fixture-os-key"
+            Providers.subtitle_searches += 1
+            data = json.dumps(
+                {
+                    "data": [
+                        {
+                            "attributes": {
+                                "language": "da",
+                                "moviehash_match": True,
+                                "download_count": 50,
+                                "files": [{"file_id": 101}],
+                            }
+                        },
+                        {
+                            "attributes": {
+                                "language": "en",
+                                "moviehash_match": False,
+                                "download_count": 99,
+                                "files": [{"file_id": 102}],
+                            }
+                        },
+                    ]
+                }
+            ).encode()
+        elif url.path == "/osfile/101.srt":
+            data = b"1\n00:00:01,000 --> 00:00:02,000\nHej verden\n"
+        elif url.path == "/osfile/102.srt":
+            data = b"1\n00:00:01,000 --> 00:00:02,000\nHello world\n"
+        elif url.path == "/subdl/subtitles":
+            assert query.get("api_key") == ["fixture-subdl-key"]
+            Providers.subtitle_searches += 1
+            data = json.dumps(
+                {
+                    "subtitles": [
+                        {"lang": "vietnamese", "url": "/dl/vi.zip"},
+                    ]
+                }
+            ).encode()
+        elif url.path == "/dl/vi.zip":
+            data = vi_zip
         else:
             return self.send_error(404)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(data)
+
+    def do_POST(self):
+        if self.offline:
+            return self.send_error(503)
+        url = urlsplit(self.path)
+        if url.path == "/os/download":
+            assert self.headers.get("Api-Key") == "fixture-os-key"
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length))
+            fid = body["file_id"]
+            link = f"http://127.0.0.1:{self.server.server_port}/osfile/{fid}.srt"
+            data = json.dumps({"link": link}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self.send_error(404)
 
     def log_message(self, *_args):
         pass
@@ -96,17 +190,31 @@ def check():
         return next(m["data"] for m in menu if m["label"] == label)
 
     movies = get(menu_url("Movies"))
-    movie = tile(movies, "Local title")
-    remote = tile(movies, "Jellyfin title A")
-    assert fetch(movie["image"])[1] == jpeg
-    assert fetch(remote["image"])[1] == jpeg
-    assert Jellyfin.poster_reads == 1
-    image = link(movie).split("?")[0].replace("/msx/details/", "/media/backdrop/") + ".jpg"
+    local_poster_movie = tile(movies, "TMDB title")
+    tmdb_poster_movie = tile(movies, "Local title")
+    assert fetch(local_poster_movie["image"])[1] == jpeg
+    assert fetch(tmdb_poster_movie["image"])[1] == jpeg
+    assert Providers.poster_reads == 1
+    image = link(tmdb_poster_movie).split("?")[0].replace("/msx/details/", "/media/backdrop/") + ".jpg"
     assert fetch(image)[1] == jpeg == fetch(image)[1]
-    assert Jellyfin.backdrop_reads == 1
-    details = json.dumps(get(link(movie)))
-    assert "Jellyfin plot T" in details and "Example Director" in details
-    assert "fixture-key" not in details
+    assert Providers.backdrop_reads == 1
+    details = get(link(tmdb_poster_movie))
+    details_dump = json.dumps(details)
+    assert "TMDB plot" in details_dump and "Example Director" in details_dump
+    assert "fixture-tmdb-key" not in details_dump
+    assert Providers.subtitle_searches == 0
+    buttons = details["pages"][0]["items"]
+    fetch_btn = next(b for b in buttons if b.get("label") == "Fetch subtitles")
+    reply = json.loads(fetch(link(fetch_btn), b"{}")[1])["response"]["data"]
+    assert reply["action"] == "reload:content"
+    assert Providers.subtitle_searches == 2
+    movie_id = link(tmdb_poster_movie).split("/")[-1].split("?")[0]
+    reloaded = get(link(tmdb_poster_movie))
+    assert not any(b.get("label") == "Fetch subtitles" for b in reloaded["pages"][0]["items"])
+    for lang, expected_cue in [("da", b"Hej verden"), ("en", b"Hello world"), ("vi", b"Xin chao")]:
+        code, body = fetch(f"{base}/media/subtitle/{movie_id}/{lang}.vtt")
+        assert code == 200 and body.startswith(b"WEBVTT") and expected_cue in body
+
     photos = get(link(tile(get(menu_url("Photos")), "Photo folders")))
     assert {i["title"] for i in photos["items"]} == {"Astro", "Trip"}
     astro = get(link(tile(photos, "Astro")))
@@ -155,7 +263,7 @@ def check():
             tile(get(link(tile(sources, name))), "Clip.mkv")["titleFooter"]
             == "Resume at 0:12"
         )
-    return link(movie)
+    return link(tmdb_poster_movie)
 
 
 def check_settings(first):
@@ -185,6 +293,7 @@ def check_settings(first):
 
     settings = fetch(base + "/settings")[1]
     assert b"Select all" in settings and b"Items per page" in settings and b"Performance" in settings
+    assert b"TMDB" in settings and b"OpenSubtitles" in settings and b"Jellyfin" not in settings
     preferences = {"movies": 8, "shows": 8, "videos": 4, "photos": 12}
     if first:
         assert api("save_grid_display", preferences) == (200, preferences)
@@ -193,65 +302,42 @@ def check_settings(first):
     if first:
         assert perf == {
             "scan_interval_minutes": 30,
-            "extract_embedded_subtitles": True,
             "preview_workers": 1,
             "revision": 0,
         }
         assert (
             api(
                 "save_performance_settings",
-                {
-                    "scan_interval_minutes": 7,
-                    "extract_embedded_subtitles": True,
-                    "preview_workers": 1,
-                    "revision": 0,
-                },
+                {"scan_interval_minutes": 7, "preview_workers": 1, "revision": 0},
             )[0]
             == 400
         )
         assert (
             api(
                 "save_performance_settings",
-                {
-                    "scan_interval_minutes": 30,
-                    "extract_embedded_subtitles": True,
-                    "preview_workers": 3,
-                    "revision": 0,
-                },
+                {"scan_interval_minutes": 30, "preview_workers": 3, "revision": 0},
             )[0]
             == 400
         )
         code, saved_perf = api(
             "save_performance_settings",
-            {
-                "scan_interval_minutes": 60,
-                "extract_embedded_subtitles": False,
-                "preview_workers": 2,
-                "revision": 0,
-            },
+            {"scan_interval_minutes": 60, "preview_workers": 2, "revision": 0},
         )
         assert code == 200 and saved_perf == {
             "scan_interval_minutes": 60,
-            "extract_embedded_subtitles": False,
             "preview_workers": 2,
             "revision": 1,
         }
         assert (
             api(
                 "save_performance_settings",
-                {
-                    "scan_interval_minutes": 15,
-                    "extract_embedded_subtitles": True,
-                    "preview_workers": 1,
-                    "revision": 0,
-                },
+                {"scan_interval_minutes": 15, "preview_workers": 1, "revision": 0},
             )[0]
             == 409
         )
     else:
         assert perf == {
             "scan_interval_minutes": 60,
-            "extract_embedded_subtitles": False,
             "preview_workers": 2,
             "revision": 1,
         }
@@ -267,21 +353,23 @@ def check_settings(first):
     assert get(link(tile(videos, "Misc")))["template"]["layout"] == "0,0,3,6"
     provider_status = api("get_ai_connection", {})[1]
     if first:
-        assert provider_status == {"provider":"", "model":"", "has_key":False, "revision":0}
-        edit = {"provider":"gemini", "model":"", "api_key":"fixture-ai-key", "revision":0}
+        assert provider_status == {"provider": "", "model": "", "has_key": False, "revision": 0}
+        edit = {"provider": "gemini", "model": "", "api_key": "fixture-ai-key", "revision": 0}
         code, saved_ai = api("save_ai_connection", edit)
         assert code == 200 and saved_ai["has_key"] and saved_ai["provider"] == "gemini"
         assert "fixture-ai-key" not in json.dumps(saved_ai)
         assert api("save_ai_connection", edit)[0] == 409
-        assert api("save_ai_connection", {"provider":"openai", "model":"", "api_key":None, "revision":1})[0] == 400
+        assert api("save_ai_connection", {"provider": "openai", "model": "", "api_key": None, "revision": 1})[0] == 400
     else:
         assert provider_status["has_key"] and provider_status["provider"] == "gemini"
-        disconnect = {"provider":None,"model":"","api_key":None,"revision":1}
+        disconnect = {"provider": None, "model": "", "api_key": None, "revision": 1}
         assert api("save_ai_connection", disconnect)[1]["has_key"] is False
     saved = api("get_connections", {})[1]
-    jelly_url = saved["url"]
-    assert jelly_url.endswith("/jellyfin") and saved["has_key"] and saved["mcp_enabled"]
-    assert "fixture-key" not in json.dumps(saved)
+    assert saved["tmdb_has_key"] and saved["opensubtitles_has_key"] and saved["subdl_has_key"] and saved["mcp_enabled"]
+    assert saved["tmdb_matched"] == 2 and saved["movies_total"] == 2
+    assert "fixture-tmdb-key" not in json.dumps(saved)
+    assert "fixture-os-key" not in json.dumps(saved)
+    assert "fixture-subdl-key" not in json.dumps(saved)
     assert (
         post("/settings/api/get_connections", {}, origin="http://elsewhere.invalid")[0]
         == 403
@@ -342,30 +430,11 @@ def check_settings(first):
     )
     assert json.loads(reply)["result"]["tools"] == tools
 
-    assert (
-        api("save_jellyfin", {"url": "http://elsewhere.invalid", "revision": 0})[0]
-        == 400
-    )
-    assert api("save_jellyfin", {"url": jelly_url, "revision": 0})[1]["revision"] == 0
-    assert api("save_jellyfin", {"url": "", "revision": 0})[1]["has_key"] is False
-
-    def local_only():
-        movies = get(base + "/msx/movies.json")["items"]
-        assert "Jellyfin title A" not in {m.get("title") for m in movies}
-        assert any(m.get("title") == "Example" for m in movies)
-
-    wait_for(local_only)
-    assert (
-        api(
-            "save_jellyfin", {"url": jelly_url, "revision": 0, "api_key": "fixture-key"}
-        )[0]
-        == 409
-    )
-    updated = api(
-        "save_jellyfin", {"url": jelly_url, "revision": 1, "api_key": "fixture-key"}
-    )[1]
-    assert updated["has_key"] and updated["revision"] == 2
-    wait_for(lambda: tile(get(base + "/msx/movies.json"), "Jellyfin title A"))
+    assert api("save_tmdb", {"api_key": "", "revision": 0})[1]["tmdb_has_key"] is False
+    assert api("save_tmdb", {"api_key": "bad", "revision": 0})[0] == 409
+    assert api("save_tmdb", {"api_key": "fixture-tmdb-key", "revision": 1})[1]["tmdb_has_key"] is True
+    assert api("save_subtitles_providers", {"revision": 0, "opensubtitles_api_key": "os2", "subdl_api_key": None})[1]["subtitles_revision"] == 1
+    assert api("save_subtitles_providers", {"revision": 1, "opensubtitles_api_key": "fixture-os-key", "subdl_api_key": "fixture-subdl-key"})[1]["subtitles_revision"] == 2
     assert (
         api("save_mcp_access", {"revision": 0, "token": "new-fixture-token-for-ai"})[0]
         == 200
@@ -412,20 +481,27 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / "photo/Trip" / ("Phone." + ext)).write_bytes(original)
     for name in ("home", "misc"):
         shutil.copy(media / "two-tracks.mkv", root / name / "Clip.mkv")
-    api = ThreadingHTTPServer(("127.0.0.1", 0), Jellyfin)
+    api = ThreadingHTTPServer(("127.0.0.1", 0), Providers)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         address = "127.0.0.1:" + str(sock.getsockname()[1])
     base = "http://" + address
+    provider_base = f"http://127.0.0.1:{api.server_port}"
     env = {
         **os.environ,
         "MEDIACAVE_FILM_DIR": str(root / "film"),
         "MEDIACAVE_PHOTO_DIR": str(root / "photo"),
         "MEDIACAVE_HOMEVIDEOS_DIR": str(root / "home"),
         "MEDIACAVE_MISC_VIDEO_DIR": str(root / "misc"),
-        "MEDIACAVE_JELLYFIN_URL": f"http://127.0.0.1:{api.server_port}/jellyfin",
-        "MEDIACAVE_JELLYFIN_API_KEY": "fixture-key",
+        "MEDIACAVE_TMDB_BASE_URL": f"{provider_base}/tmdb",
+        "MEDIACAVE_TMDB_IMAGE_BASE_URL": f"{provider_base}/tmdbi",
+        "MEDIACAVE_TMDB_API_KEY": "fixture-tmdb-key",
+        "MEDIACAVE_OPENSUBTITLES_BASE_URL": f"{provider_base}/os",
+        "MEDIACAVE_OPENSUBTITLES_API_KEY": "fixture-os-key",
+        "MEDIACAVE_SUBDL_BASE_URL": f"{provider_base}/subdl",
+        "MEDIACAVE_SUBDL_DOWNLOAD_BASE_URL": provider_base,
+        "MEDIACAVE_SUBDL_API_KEY": "fixture-subdl-key",
         "MEDIACAVE_SETTINGS_TOKEN": "fixture-admin",
     }
     for first in (True, False):
@@ -452,8 +528,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 if k
                 not in {
                     "MEDIACAVE_SETTINGS_TOKEN",
-                    "MEDIACAVE_JELLYFIN_URL",
-                    "MEDIACAVE_JELLYFIN_API_KEY",
+                    "MEDIACAVE_TMDB_API_KEY",
+                    "MEDIACAVE_OPENSUBTITLES_API_KEY",
+                    "MEDIACAVE_SUBDL_API_KEY",
                 }
             },
         )
@@ -465,16 +542,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     lambda: tile(get(base + "/msx/movies.json"), "Local title")
                 )
                 assert link(current).split("?")[0] == stable.split("?")[0]
-                assert fetch(current["image"])[1] == jpeg and Jellyfin.poster_reads == 1
-                assert "Jellyfin plot T" in json.dumps(get(link(current)))
+                assert fetch(current["image"])[1] == jpeg and Providers.poster_reads == 1
+                assert "TMDB plot" in json.dumps(get(link(current)))
+                movie_id = link(current).split("/")[-1].split("?")[0]
+                assert fetch(f"{base}/media/subtitle/{movie_id}/vi.vtt")[1].startswith(b"WEBVTT")
             check_settings(first)
         finally:
             server.terminate()
             server.wait(timeout=5)
-        for f in (root / "state.artwork").glob("library-*.json"):
-            os.utime(f, (1, 1))
-        Jellyfin.offline = True
+        Providers.offline = True
     api.shutdown()
 print(
-    "Verified local-first Jellyfin metadata, cached posters, private folder filters, HEIC previews and direct home video playback."
+    "Verified local-first TMDB metadata, cached posters, manual subtitle fetch (OpenSubtitles + Subdl ZIP), private folder filters, HEIC previews and direct home video playback."
 )

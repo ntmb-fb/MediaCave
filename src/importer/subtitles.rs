@@ -1,12 +1,11 @@
 use super::{ext, stem};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 use uuid::Uuid;
 const LIMIT: u64 = 2 * 1024 * 1024;
@@ -37,14 +36,10 @@ fn key((code, label): (&str, &str), title: &str, forced: bool, sdh: bool) -> (St
         (code.into(), label.into())
     }
 }
-fn read(path: &Path) -> Result<String> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+pub(crate) fn decode_bytes(bytes: &[u8]) -> Result<String> {
     ensure!(bytes.len() as u64 <= LIMIT, "Subtitle exceeds size limit");
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        ensure!(bytes.len() % 2 == 0, "Incomplete UTF-16 subtitle");
+        ensure!(bytes.len().is_multiple_of(2), "Incomplete UTF-16 subtitle");
         let little = bytes[0] == 0xff;
         let units = bytes[2..]
             .as_chunks::<2>()
@@ -60,7 +55,7 @@ fn read(path: &Path) -> Result<String> {
             .collect::<Vec<_>>();
         return Ok(String::from_utf16(&units)?);
     }
-    if let Ok(s) = std::str::from_utf8(&bytes) {
+    if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok(s.trim_start_matches('\u{feff}').into());
     }
     ensure!(
@@ -69,7 +64,14 @@ fn read(path: &Path) -> Result<String> {
             .any(|b| matches!(b, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d)),
         "Invalid Windows-1252 subtitle"
     );
-    Ok(encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned())
+    Ok(encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned())
+}
+fn read(path: &Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    decode_bytes(&bytes)
 }
 fn detect(path: &Path) -> Option<(&'static str, &'static str)> {
     let text = read(path).ok()?.to_lowercase();
@@ -150,9 +152,6 @@ pub fn sidecars(video: &Path, files: &[PathBuf], single: bool, series: bool) -> 
     result
 }
 
-fn probe(video: &Path) -> Result<Value> {
-    crate::media_command::probe_low_priority(Command::new("ffprobe").args(["-v","error","-select_streams","s","-show_entries","stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired","-of","json"]).arg(video).stdin(Stdio::null()))
-}
 fn copy_sidecars(external: &[Sidecar], temp: &Path) -> Result<BTreeMap<String, (String, String)>> {
     let mut selected = BTreeMap::new();
     for sub in external {
@@ -196,70 +195,29 @@ pub fn prepare_sidecars(external: &[Sidecar], cache: &Path, id: &str) -> Result<
     publish_tracks(selected, temp.path(), cache, id)
 }
 
-pub fn prepare(
-    video: &Path,
-    external: &[Sidecar],
+pub(crate) fn save_fetched(
     cache: &Path,
-    id: &str,
-) -> Result<(Value, bool)> {
-    let temp = tempfile::tempdir_in(cache)?;
-    let mut selected = copy_sidecars(external, temp.path())?;
-    let info = probe(video)?;
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-threads",
-        "1",
-        "-vn",
-        "-an",
-        "-dn",
-        "-i",
-    ])
-    .arg(video);
-    let mut extract = false;
-    for s in info["streams"].as_array().into_iter().flatten() {
-        if !matches!(
-            s["codec_name"].as_str(),
-            Some("subrip" | "webvtt" | "ass" | "ssa" | "mov_text" | "text")
-        ) {
-            continue;
-        }
-        let Some(l) = s["tags"]["language"].as_str().and_then(lang) else {
-            continue;
-        };
-        let (k, label) = key(
-            l,
-            s["tags"]["title"].as_str().unwrap_or(""),
-            s["disposition"]["forced"] == 1,
-            s["disposition"]["hearing_impaired"] == 1,
-        );
-        if selected.contains_key(&k) {
-            continue;
-        }
-        let name = format!("{k}.vtt");
-        let index = s["index"]
-            .as_u64()
-            .context("Missing subtitle stream index")?;
-        cmd.args([
-            "-map",
-            &format!("0:{index}"),
-            "-c:s",
-            "webvtt",
-            "-f",
-            "webvtt",
-        ])
-        .arg(temp.path().join(&name));
-        selected.insert(k, (label, name));
-        extract = true;
-    }
-    if extract {
-        crate::media_command::run_low_priority(&mut cmd, crate::media_command::SUBTITLES)?;
-    }
-    let result = publish_tracks(selected, temp.path(), cache, id)?;
-    Ok((result, extract))
+    movie_id: &str,
+    lang: &str,
+    content: &str,
+    ext: &str,
+) -> Result<String> {
+    ensure!(
+        matches!(lang, "da" | "vi" | "en"),
+        "Unsupported subtitle language"
+    );
+    ensure!(matches!(ext, "srt" | "vtt"), "Unsupported subtitle format");
+    ensure!(content.contains("-->"), "Downloaded subtitle has no cues");
+    let folder = format!("fetched-{movie_id}");
+    let dir = cache.join(&folder);
+    fs::create_dir_all(&dir)?;
+    let filename = format!("{lang}.{ext}");
+    let temp = tempfile::NamedTempFile::new_in(&dir)?;
+    fs::write(temp.path(), content)?;
+    let dest = dir.join(&filename);
+    temp.persist(&dest).map_err(|e| e.error)?;
+    ensure!(usable_track(&dest), "Invalid subtitle track");
+    Ok(format!("{folder}/{filename}"))
 }
 
 fn usable_track(path: &Path) -> bool {

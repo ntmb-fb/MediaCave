@@ -160,12 +160,13 @@ dependencies = [
 
 [[package]]
 name = "bui-media-cave"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "axum",
  "clap",
  "encoding_rs",
+ "flate2",
  "image",
  "libc",
  "percent-encoding",

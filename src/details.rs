@@ -6,23 +6,12 @@ use axum::{
 };
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeSet, HashMap},
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{LazyLock, Mutex},
-    time::Duration,
-};
+use std::path::Path;
 use tokio::sync::Semaphore;
-
-type CachedBadge = (u64, i128, usize, String);
-static PROBES: Semaphore = Semaphore::const_new(2);
-static BADGE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedBadge>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 use crate::{
     catalog::{self, Movie},
+    importer::tmdb::{self, ImageKind},
     tv::{
         ApiResult, App, PLEX_CTA, PLEX_GOLD, PLEX_MUTED, PLEX_PANEL, PLEX_SURFACE, PlayerQuery,
         asset_url, internal, movie_files, playback_footer, serve_asset,
@@ -163,55 +152,35 @@ fn overview(
     root
 }
 
+fn assign_button_layouts(buttons: &mut [Value]) {
+    let layouts: &[&str] = match buttons.len() {
+        1 => &["0,5,12,1"],
+        2 => &["0,5,6,1", "6,5,6,1"],
+        3 => &["0,5,4,1", "4,5,4,1", "8,5,4,1"],
+        4 => &["0,5,3,1", "3,5,3,1", "6,5,3,1", "9,5,3,1"],
+        _ => &["0,5,3,1", "3,5,2,1", "5,5,2,1", "7,5,2,1", "9,5,3,1"],
+    };
+    for (button, layout) in buttons.iter_mut().zip(layouts) {
+        button["layout"] = json!(layout);
+    }
+}
+
 pub(crate) async fn video(
     State(app): App,
     RoutePath(id): RoutePath<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
-    let files = tokio::task::block_in_place(|| movie_files(&app, &id))?;
-    let video = files.video.clone();
-    let sub_count = files.subtitles.len();
-    let video_stat = tokio::task::block_in_place(|| {
-        video.metadata().ok().map(|m| {
-            (
-                m.len(),
-                i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
-            )
-        })
-    });
-    let cached_badges = video_stat.and_then(|(len, mtime)| {
-        let cache = BADGE_CACHE.lock().ok()?;
-        let (c_len, c_mtime, c_subs, badges) = cache.get(&video)?;
-        (*c_len == len && *c_mtime == mtime && *c_subs == sub_count).then(|| badges.clone())
-    });
-    let badges = if let Some(badges) = cached_badges {
-        badges
-    } else {
-        let probe_path = video.clone();
-        let streams = if let Ok(permit) = PROBES.try_acquire() {
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                probe(&probe_path, Duration::from_secs(2))
-            })
-            .await
-            .map_err(internal)?
-            .ok()
-        } else {
-            None
-        };
-        let computed = media_badges(streams.as_ref(), sub_count);
-        if streams.is_some()
-            && let Some((len, mtime)) = video_stat
-            && let Ok(mut cache) = BADGE_CACHE.lock()
-        {
-            if cache.len() >= 512 {
-                cache.clear();
-            }
-            cache.insert(video, (len, mtime, sub_count, computed.clone()));
-        }
-        computed
-    };
     tokio::task::block_in_place(|| {
+        let files = movie_files(&app, &id)?;
+        let badges = if files.subtitles.is_empty() {
+            String::new()
+        } else {
+            let labels: Vec<&str> = files.subtitles.values().map(|t| t.label.as_str()).collect();
+            format!(
+                "{{ico:msx-white:subtitles}} Subtitles ({})",
+                labels.join(", ")
+            )
+        };
         let db = app.database();
         let entry = catalog::entries(&db, &app.profile, Some(&id))
             .map_err(internal)?
@@ -274,17 +243,27 @@ pub(crate) async fn video(
                 "smart-display",
                 false,
             ));
-            for (i, button) in buttons.iter_mut().enumerate() {
-                button["layout"] = json!(format!("{},5,3,1", i * 3));
-            }
         }
-        let image = files
+        if !files.series && files.subtitles.is_empty() {
+            buttons.push(button(
+                "Fetch subtitles",
+                format!("execute:{}/msx/fetch-subtitles/{id}", app.base),
+                "9,5,3,1",
+                "subtitles",
+                false,
+            ));
+        }
+        assign_button_layouts(&mut buttons);
+        let poster_url = files
             .poster
-            .map(|path| asset_url(&app, "poster", &id, &path));
-        let background = files
+            .as_ref()
+            .map(|path| asset_url(&app, "poster", &id, path));
+        let backdrop_url = files
             .backdrop
-            .map(|path| asset_url(&app, "backdrop", &id, &path))
-            .or_else(|| image.clone());
+            .as_ref()
+            .map(|path| asset_url(&app, "backdrop", &id, path));
+        let image = poster_url.or_else(|| backdrop_url.clone());
+        let background = backdrop_url.or_else(|| image.clone());
         Ok(Json(overview(
             &entry.movie,
             image,
@@ -362,8 +341,12 @@ pub(crate) async fn show_poster(
     RoutePath(id): RoutePath<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    let (relative, path) = tokio::task::block_in_place(|| -> ApiResult<_> {
-        let relative: String = app
+    enum Source {
+        Local(String, std::path::PathBuf),
+        Tmdb(String, std::path::PathBuf),
+    }
+    let source = tokio::task::block_in_place(|| -> ApiResult<Source> {
+        let poster_val: String = app
             .database()
             .query_row(
                 "SELECT poster FROM shows WHERE id=?1 AND poster IS NOT NULL",
@@ -373,142 +356,31 @@ pub(crate) async fn show_poster(
             .optional()
             .map_err(internal)?
             .ok_or(StatusCode::NOT_FOUND)?;
+        if let Some(tmdb_path) = poster_val.strip_prefix("tmdb:")
+            && tmdb::valid_image_path(tmdb_path)
+        {
+            let cache = tmdb::cache_file(&app.artwork, ImageKind::Poster, tmdb_path);
+            return Ok(Source::Tmdb(tmdb_path.to_owned(), cache));
+        }
         let path = crate::importer::resolve(
             app.series.as_ref().ok_or(StatusCode::NOT_FOUND)?,
-            std::path::Path::new(&relative),
+            Path::new(&poster_val),
         )?;
-        Ok((relative, path))
+        Ok(Source::Local(poster_val, path))
     })?;
-    serve_asset(&relative, &path, req).await
-}
-
-fn probe(path: &Path, limit: Duration) -> anyhow::Result<Value> {
-    crate::media_command::probe_with_limit(Command::new("ffprobe").args(["-v","error","-probesize","500000","-analyzeduration","500000","-show_entries",
-        "format=format_name,duration,size:stream=codec_type,codec_name,width,height,channels,channel_layout,color_transfer:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
-        "-of","json"]).arg(path).stdin(std::process::Stdio::null()),limit)
-}
-
-fn codec_label(codec: &str) -> String {
-    match codec {
-        "ac3" => "Dolby Digital".into(),
-        "eac3" => "Dolby Digital Plus".into(),
-        "truehd" => "Dolby TrueHD".into(),
-        "subrip" => "SubRip".into(),
-        "h264" => "H.264".into(),
-        _ => codec.to_ascii_uppercase(),
-    }
-}
-
-fn media_badges(info: Option<&Value>, prepared_subtitles: usize) -> String {
-    let streams = info
-        .and_then(|data| data["streams"].as_array())
-        .into_iter()
-        .flatten();
-    let mut video = Vec::new();
-    let mut audio = BTreeSet::new();
-    let mut embedded_subtitles = 0;
-    for stream in streams {
-        let codec = stream["codec_name"].as_str();
-        match stream["codec_type"].as_str() {
-            Some("video") if stream["disposition"]["attached_pic"] != 1 && video.is_empty() => {
-                if let (Some(w), Some(h)) = (stream["width"].as_u64(), stream["height"].as_u64()) {
-                    let resolution = if w >= 7500 || h >= 4000 {
-                        "8K".into()
-                    } else if w >= 3800 || h >= 2100 {
-                        "4K".into()
-                    } else if w >= 1850 || h >= 1050 {
-                        "1080p".into()
-                    } else if w >= 1200 || h >= 700 {
-                        "720p".into()
-                    } else {
-                        format!("{w} × {h}")
-                    };
-                    video.push(resolution);
-                }
-                video.extend(codec.map(codec_label));
-                match stream["color_transfer"].as_str() {
-                    Some("smpte2084") => video.push("HDR (PQ)".into()),
-                    Some("arib-std-b67") => video.push("HDR (HLG)".into()),
-                    _ => {}
-                }
-            }
-            Some("audio") => {
-                if let Some(codec) = codec {
-                    audio.insert(codec_label(codec));
-                }
-            }
-            Some("subtitle") => embedded_subtitles += 1,
-            _ => {}
+    match source {
+        Source::Local(relative, path) => serve_asset(&relative, &path, req).await,
+        Source::Tmdb(tmdb_path, cache) => {
+            static SHOW_ARTWORK: Semaphore = Semaphore::const_new(6);
+            crate::personal::cached_jpeg(
+                cache,
+                &SHOW_ARTWORK,
+                move |temp| tmdb::fetch_image(&tmdb_path, ImageKind::Poster, temp),
+                req,
+            )
+            .await
         }
     }
-    let mut badges = Vec::new();
-    if !video.is_empty() {
-        badges.push(format!(
-            "{{ico:msx-white:high-quality}} {}",
-            video.join(" · ")
-        ));
-    }
-    if !audio.is_empty() {
-        badges.push(format!(
-            "{{ico:msx-white:volume-up}} {}",
-            audio.into_iter().collect::<Vec<_>>().join(" / ")
-        ));
-    }
-    if prepared_subtitles > 0 || embedded_subtitles > 0 {
-        badges.push("{ico:msx-white:subtitles} Subtitles".into());
-    }
-    badges.join("   ")
-}
-
-fn language(code: &str) -> &str {
-    match code {
-        "eng" | "en" => "English",
-        "dan" | "da" => "Danish",
-        "vie" | "vi" => "Vietnamese",
-        "und" | "" => "Unspecified language",
-        _ => code,
-    }
-}
-
-fn stream_text(s: &Value) -> Option<(&'static str, String)> {
-    let codec = s["codec_name"].as_str().unwrap_or("unknown");
-    let mut parts = vec![codec_label(codec)];
-    let kind = match s["codec_type"].as_str()? {
-        "video" if s["disposition"]["attached_pic"] != 1 => {
-            if let (Some(w), Some(h)) = (s["width"].as_u64(), s["height"].as_u64()) {
-                parts.push(format!("{w} × {h}"));
-            }
-            match s["color_transfer"].as_str() {
-                Some("smpte2084") => parts.push("HDR (PQ)".into()),
-                Some("arib-std-b67") => parts.push("HDR (HLG)".into()),
-                _ => {}
-            }
-            "Video"
-        }
-        kind @ ("audio" | "subtitle") => {
-            parts.push(language(s["tags"]["language"].as_str().unwrap_or("")).to_owned());
-            if let Some(layout) = s["channel_layout"].as_str() {
-                parts.push(layout.into());
-            } else if let Some(channels) = s["channels"].as_u64() {
-                parts.push(format!("{channels} channels"));
-            }
-            if let Some(name) = s["tags"]["title"].as_str().filter(|name| !name.is_empty()) {
-                parts.push(escape_msx(name));
-            }
-            for (flag, label) in [
-                ("default", "default"),
-                ("forced", "forced"),
-                ("hearing_impaired", "SDH"),
-            ] {
-                if s["disposition"][flag] == 1 {
-                    parts.push(label.into());
-                }
-            }
-            if kind == "audio" { "Audio" } else { "Subtitle" }
-        }
-        _ => return None,
-    };
-    Some((kind, parts.join(" · ")))
 }
 
 pub(crate) async fn media_info(
@@ -522,51 +394,38 @@ pub(crate) async fn media_info(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let permit = PROBES.acquire().await.map_err(internal)?;
-    let video = files.video.clone();
-    let info = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        probe(&video, crate::media_command::PROBE)
-    })
-    .await
-    .map_err(internal)?;
-    let mut rows = vec![("File", escape_msx(&name))];
-    if let Ok(info) = info {
-        if let Some(format) = info["format"]["format_name"].as_str() {
-            let container = match format {
-                "matroska,webm" => "Matroska / WebM",
-                "mov,mp4,m4a,3gp,3g2,mj2" => "MP4 / QuickTime",
-                name => name,
-            };
-            let size = info["format"]["size"]
-                .as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .map(|bytes| format!(" · {:.2} GiB", bytes as f64 / 1_073_741_824.0))
-                .unwrap_or_default();
-            rows.push(("Container", format!("{container}{size}")));
-        }
-        if let Some(seconds) = info["format"]["duration"]
-            .as_str()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|s| s.is_finite() && *s >= 0.0)
-        {
-            let n = seconds as u64;
-            rows.push((
-                "Duration",
-                format!("{}:{:02}:{:02}", n / 3600, (n / 60) % 60, n % 60),
-            ));
-        }
-        if let Some(streams) = info["streams"].as_array() {
-            rows.extend(streams.iter().filter_map(stream_text));
-        }
+    let ext = catalog::extension(&files.video);
+    let container = match ext.as_str() {
+        "mkv" => "Matroska / WebM",
+        "mp4" | "m4v" => "MP4 / QuickTime",
+        "webm" => "WebM",
+        other => other,
+    };
+    let size = tokio::fs::metadata(&files.video)
+        .await
+        .ok()
+        .map(|m| {
+            let gib = m.len() as f64 / 1_073_741_824.0;
+            if gib >= 0.1 {
+                format!(" · {gib:.2} GiB")
+            } else {
+                format!(" · {:.1} MiB", m.len() as f64 / 1_048_576.0)
+            }
+        })
+        .unwrap_or_default();
+    let mut rows = vec![
+        ("File", escape_msx(&name)),
+        ("Container", format!("{container}{size}")),
+    ];
+    if files.subtitles.is_empty() {
+        rows.push(("Subtitles", "None".into()));
     } else {
-        rows.push((
-            "Tracks",
-            "MediaCave could not read the stream information.".into(),
-        ));
+        for track in files.subtitles.values() {
+            rows.push(("Subtitle", escape_msx(&track.label)));
+        }
     }
-    for track in files.subtitles.values() {
-        rows.push(("Prepared text subtitle", escape_msx(&track.label)));
+    if let Some(tmdb_id) = files.tmdb_id {
+        rows.push(("TMDB", format!("#{tmdb_id}")));
     }
     let items = rows
         .into_iter()
@@ -612,7 +471,7 @@ mod tests {
             &movie,
             None,
             Some("http://example.test/bg.jpg".into()),
-            "{ico:msx-white:high-quality} 4K",
+            "{ico:msx-white:subtitles} Subtitles (English)",
             vec![button(
                 "Play",
                 "execute:play".into(),
@@ -625,7 +484,7 @@ mod tests {
         assert_eq!(page["pages"][0]["items"][0]["color"], PLEX_CTA);
         assert_eq!(page["pages"][0]["items"][0]["round"], true);
         let text = page["pages"][0]["items"][1]["text"].as_str().unwrap();
-        assert!(text.contains("{ico:msx-white:high-quality} 4K"));
+        assert!(text.contains("{ico:msx-white:subtitles} Subtitles (English)"));
         assert!(text.contains("Drama (1)"));
         assert!(text.contains("Line 1 (ico:bad){br}Line 2"));
         assert!(text.contains("Director ·{col} Dir (X)"));

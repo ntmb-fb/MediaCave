@@ -1,15 +1,12 @@
 use anyhow::{Context, Result, ensure};
 use std::{
-    io::{Read, Seek},
     os::unix::process::CommandExt,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
 
-pub const PROBE: Duration = Duration::from_secs(120);
 pub const PREVIEW: Duration = Duration::from_secs(60);
-pub const SUBTITLES: Duration = Duration::from_secs(900);
 
 pub fn run_low_priority(cmd: &mut Command, limit: Duration) -> Result<()> {
     run_inner(cmd, limit, true)
@@ -59,27 +56,6 @@ fn run_inner(cmd: &mut Command, limit: Duration, low_priority: bool) -> Result<(
     }
 }
 
-pub fn probe_low_priority(cmd: &mut Command) -> Result<serde_json::Value> {
-    probe_with_limit_inner(cmd, PROBE, true)
-}
-
-pub fn probe_with_limit(cmd: &mut Command, limit: Duration) -> Result<serde_json::Value> {
-    probe_with_limit_inner(cmd, limit, false)
-}
-
-fn probe_with_limit_inner(
-    cmd: &mut Command,
-    limit: Duration,
-    low_priority: bool,
-) -> Result<serde_json::Value> {
-    let mut output = tempfile::tempfile()?;
-    run_inner(cmd.stdout(output.try_clone()?), limit, low_priority)?;
-    let size = output.metadata()?.len();
-    ensure!(size <= 4 * 1024 * 1024, "FFprobe output exceeds 4 MiB");
-    output.rewind()?;
-    Ok(serde_json::from_reader(output.take(size))?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +74,5 @@ mod tests {
         );
         assert!(start.elapsed() < Duration::from_secs(3));
         run_inner(&mut Command::new("true"), Duration::from_secs(1), false).unwrap();
-        run_low_priority(&mut Command::new("true"), Duration::from_secs(1)).unwrap();
     }
 }

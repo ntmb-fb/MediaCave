@@ -1,9 +1,9 @@
 mod albums;
 mod films;
-pub(crate) mod jellyfin;
-mod metadata;
+pub(crate) mod metadata;
 pub(crate) mod policy;
-mod subtitles;
+pub(crate) mod subtitles;
+pub(crate) mod tmdb;
 
 use anyhow::Result;
 use axum::http::StatusCode;
@@ -158,7 +158,6 @@ pub fn start(
                         &mut conn,
                         &root,
                         &cache,
-                        &db.with_extension("artwork"),
                         &source,
                         &ignore,
                     )

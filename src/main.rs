@@ -11,6 +11,7 @@ mod media_command;
 mod personal;
 mod series;
 mod settings;
+mod subtitles_fetch;
 mod tv;
 
 use std::{net::SocketAddr, path::PathBuf};

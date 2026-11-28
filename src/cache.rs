@@ -12,19 +12,19 @@ use std::{
 };
 
 const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
-static CAPTION_DIR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(film|episode)-[0-9a-f]{32}-[0-9a-f]{32}$").unwrap());
+static CAPTION_DIR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:film|episode)-[0-9a-f]{32}-[0-9a-f]{32}$|^fetched-(?:film|episode)-[0-9a-f]{32}$",
+    )
+    .unwrap()
+});
 static CAPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(da|en|vi)(-x-(sdh|forced))?\.(vtt|srt)$").unwrap());
 static PREVIEW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(personal-[0-9a-f]{32})-([0-9]+-[-]?[0-9]+)-(360|3840)\.jpg$").unwrap()
 });
-static ART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(?:library-[0-9a-f]{64}\.json|[0-9a-fA-F-]{32,36}-[0-9a-f]{24}(?:-backdrop)?\.jpg)$",
-    )
-    .unwrap()
-});
+static ART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^tmdb-(?:poster|backdrop)-[0-9a-f]{24}\.jpg$").unwrap());
 
 fn visit(dir: &Path, mut f: impl FnMut(fs::DirEntry, &str) -> Result<()>) -> Result<()> {
     match dir.symlink_metadata() {
@@ -59,7 +59,11 @@ fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let live = db
-        .prepare("SELECT value->>'file' FROM film_assets,json_each(assets,'$.subtitles')")?
+        .prepare(
+            "SELECT value->>'file' FROM film_assets,json_each(assets,'$.subtitles')
+             UNION ALL
+             SELECT file FROM fetched_subtitles",
+        )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
@@ -92,22 +96,30 @@ fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
         }
         Ok(())
     })?;
-    let mut art = db
+    let mut art = HashSet::new();
+    for (kind, tmdb_path) in db
         .prepare(
-            "SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_tag')||'.jpg'
-         FROM film_assets WHERE assets->>'jellyfin_id' IS NOT NULL AND assets->>'jellyfin_tag' IS NOT NULL
-         UNION ALL
-         SELECT (assets->>'jellyfin_id')||'-'||(assets->>'jellyfin_backdrop_tag')||'-backdrop.jpg'
-         FROM film_assets WHERE assets->>'jellyfin_id' IS NOT NULL AND assets->>'jellyfin_backdrop_tag' IS NOT NULL",
+            "SELECT 'poster', assets->>'tmdb_poster' FROM film_assets WHERE assets->>'tmdb_poster' IS NOT NULL
+             UNION ALL
+             SELECT 'backdrop', assets->>'tmdb_backdrop' FROM film_assets WHERE assets->>'tmdb_backdrop' IS NOT NULL
+             UNION ALL
+             SELECT 'poster', substr(poster, 6) FROM shows WHERE poster LIKE 'tmdb:%'",
         )?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<HashSet<_>>>()?;
-    let (url, key): (String, String) = db.query_row(
-        "SELECT url,api_key FROM server_connections WHERE id=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    art.insert(crate::importer::jellyfin::index_name(&url, &key));
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .flatten()
+    {
+        let prefix = if kind == "poster" {
+            crate::importer::tmdb::ImageKind::Poster
+        } else {
+            crate::importer::tmdb::ImageKind::Backdrop
+        };
+        if let Some(name) = crate::importer::tmdb::cache_file(Path::new(""), prefix, &tmdb_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            art.insert(name.to_owned());
+        }
+    }
     visit(&path.with_extension("artwork"), |f, n| {
         if f.file_type()?.is_file() && old(&f) && ART.is_match(n) && !art.contains(n) {
             fs::remove_file(f.path())?;

@@ -68,22 +68,20 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Performance {
     pub(crate) scan_interval_minutes: u64,
-    pub(crate) extract_embedded_subtitles: bool,
     pub(crate) preview_workers: usize,
     pub(crate) revision: i64,
 }
 
 pub(crate) fn performance(db: &Connection) -> rusqlite::Result<Performance> {
     db.query_row(
-        "SELECT scan_interval_minutes, extract_embedded_subtitles, preview_workers, revision
+        "SELECT scan_interval_minutes, preview_workers, revision
          FROM performance_settings WHERE id=1",
         [],
         |row| {
             Ok(Performance {
                 scan_interval_minutes: row.get::<_, i64>(0)? as u64,
-                extract_embedded_subtitles: row.get(1)?,
-                preview_workers: row.get::<_, i64>(2)? as usize,
-                revision: row.get(3)?,
+                preview_workers: row.get::<_, i64>(1)? as usize,
+                revision: row.get(2)?,
             })
         },
     )
@@ -93,7 +91,6 @@ pub(crate) fn performance(db: &Connection) -> rusqlite::Result<Performance> {
 #[serde(deny_unknown_fields)]
 struct PerformanceEdit {
     scan_interval_minutes: u64,
-    extract_embedded_subtitles: bool,
     preview_workers: usize,
     revision: i64,
 }
@@ -117,11 +114,10 @@ fn save_performance(db: &mut Connection, args: Value) -> anyhow::Result<Value> {
     }
     tx.execute(
         "UPDATE performance_settings
-         SET scan_interval_minutes=?1, extract_embedded_subtitles=?2, preview_workers=?3, revision=revision+1
-         WHERE id=1 AND (scan_interval_minutes!=?1 OR extract_embedded_subtitles!=?2 OR preview_workers!=?3)",
+         SET scan_interval_minutes=?1, preview_workers=?2, revision=revision+1
+         WHERE id=1 AND (scan_interval_minutes!=?1 OR preview_workers!=?2)",
         rusqlite::params![
             edit.scan_interval_minutes as i64,
-            edit.extract_embedded_subtitles,
             edit.preview_workers as i64,
         ],
     )?;
@@ -235,10 +231,13 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         if method == "get_connections" {
             return Ok(crate::connections::status(&db)?);
         }
-        if matches!(method.as_str(), "save_jellyfin" | "save_mcp_access") {
+        if matches!(
+            method.as_str(),
+            "save_tmdb" | "save_subtitles_providers" | "save_mcp_access"
+        ) {
             let result = crate::connections::update(&mut db, &method, args)
                 .unwrap_or_else(|e| json!({"error":e.to_string()}));
-            if method == "save_jellyfin" && result.get("error").is_none() {
+            if method == "save_tmdb" && result.get("error").is_none() {
                 crate::importer::notify_settings_changed();
             }
             return Ok(result);
@@ -351,29 +350,27 @@ mod tests {
         init(&db).unwrap();
         let initial = performance(&db).unwrap();
         assert_eq!(initial.scan_interval_minutes, 30);
-        assert!(initial.extract_embedded_subtitles);
         assert_eq!(initial.preview_workers, 1);
         assert_eq!(initial.revision, 0);
 
         let invalid = save_performance(
             &mut db,
-            json!({"scan_interval_minutes": 7, "extract_embedded_subtitles": true, "preview_workers": 1, "revision": 0}),
+            json!({"scan_interval_minutes": 7, "preview_workers": 1, "revision": 0}),
         );
         assert!(invalid.is_err());
 
         let saved = save_performance(
             &mut db,
-            json!({"scan_interval_minutes": 60, "extract_embedded_subtitles": false, "preview_workers": 2, "revision": 0}),
+            json!({"scan_interval_minutes": 60, "preview_workers": 2, "revision": 0}),
         )
         .unwrap();
         assert_eq!(saved["scan_interval_minutes"], 60);
-        assert_eq!(saved["extract_embedded_subtitles"], false);
         assert_eq!(saved["preview_workers"], 2);
         assert_eq!(saved["revision"], 1);
 
         let conflict = save_performance(
             &mut db,
-            json!({"scan_interval_minutes": 15, "extract_embedded_subtitles": true, "preview_workers": 1, "revision": 0}),
+            json!({"scan_interval_minutes": 15, "preview_workers": 1, "revision": 0}),
         )
         .unwrap();
         assert_eq!(conflict["conflict"], true);

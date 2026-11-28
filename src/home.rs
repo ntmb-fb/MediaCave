@@ -32,8 +32,8 @@ fn shelf(app: &Pilot, db: &Connection, continuing: bool) -> anyhow::Result<Vec<T
     };
     let mut statement = db.prepare(&format!(
         "SELECT m.metadata, coalesce(p.position,0), p.duration, coalesce(p.watched,0),
-                coalesce(f.assets->>'poster', CASE WHEN f.assets->>'jellyfin_tag' IS NOT NULL THEN 'primary.jpg' END),
-                coalesce(f.assets->>'backdrop', CASE WHEN f.assets->>'jellyfin_backdrop_tag' IS NOT NULL THEN 'backdrop.jpg' END),
+                coalesce(f.assets->>'poster', CASE WHEN f.assets->>'tmdb_poster' IS NOT NULL THEN 'primary.jpg' END),
+                coalesce(f.assets->>'backdrop', CASE WHEN f.assets->>'tmdb_backdrop' IS NOT NULL THEN 'backdrop.jpg' END),
                 s.id, s.poster IS NOT NULL
          FROM movies m
          LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
@@ -70,6 +70,10 @@ fn shelf(app: &Pilot, db: &Connection, continuing: bool) -> anyhow::Result<Vec<T
         let movie: Movie = serde_json::from_str(&data)?;
         let id = &movie.id;
         let pilot = app.library.movies.get(id);
+        let backdrop = pilot
+            .and_then(|files| files.backdrop.as_deref())
+            .or_else(|| imported_backdrop.as_deref().map(Path::new))
+            .map(|path| asset_url(app, "backdrop", id, path));
         let poster = pilot
             .and_then(|files| files.poster.as_deref())
             .or_else(|| imported_poster.as_deref().map(Path::new))
@@ -77,11 +81,8 @@ fn shelf(app: &Pilot, db: &Connection, continuing: bool) -> anyhow::Result<Vec<T
             .or_else(|| {
                 show.filter(|_| has_show_poster)
                     .map(|show| format!("{}/media/show-poster/{show}", app.base))
-            });
-        let backdrop = pilot
-            .and_then(|files| files.backdrop.as_deref())
-            .or_else(|| imported_backdrop.as_deref().map(Path::new))
-            .map(|path| asset_url(app, "backdrop", id, path));
+            })
+            .or_else(|| backdrop.clone());
         Ok(Title {
             movie,
             position,

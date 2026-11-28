@@ -62,9 +62,10 @@ pub struct Movie {
 pub struct MovieFiles {
     #[serde(default)]
     pub series: bool,
-    pub jellyfin_id: Option<String>,
-    pub jellyfin_tag: Option<String>,
-    pub jellyfin_backdrop_tag: Option<String>,
+    pub tmdb_id: Option<u64>,
+    pub imdb_id: Option<String>,
+    pub tmdb_poster: Option<String>,
+    pub tmdb_backdrop: Option<String>,
     #[serde(default)]
     pub sidecars: BTreeMap<String, Subtitle>,
     pub video: PathBuf,
@@ -200,9 +201,10 @@ impl Library {
                 id.clone(),
                 MovieFiles {
                     series: false,
-                    jellyfin_id: None,
-                    jellyfin_tag: None,
-                    jellyfin_backdrop_tag: None,
+                    tmdb_id: None,
+                    imdb_id: None,
+                    tmdb_poster: None,
+                    tmdb_backdrop: None,
                     sidecars: BTreeMap::new(),
                     video,
                     poster,
@@ -352,6 +354,20 @@ pub fn open_pilot(
              watched INTEGER NOT NULL DEFAULT 0,
              session TEXT NOT NULL,
              PRIMARY KEY (profile, movie)
+         );
+         CREATE TABLE IF NOT EXISTS tmdb_cache (
+             cache_key TEXT PRIMARY KEY,
+             kind TEXT NOT NULL,
+             tmdb_id INTEGER,
+             payload TEXT,
+             fetched_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS fetched_subtitles (
+             movie_id TEXT NOT NULL,
+             lang TEXT NOT NULL,
+             label TEXT NOT NULL,
+             file TEXT NOT NULL,
+             PRIMARY KEY (movie_id, lang)
          );",
     )?;
     let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

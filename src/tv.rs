@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     catalog::{self, Library},
-    importer::jellyfin::{self, ImageKind},
+    importer::tmdb::{self, ImageKind},
     settings::Grid,
 };
 
@@ -41,10 +41,10 @@ pub(crate) struct Pilot {
     pub(crate) db_path: PathBuf,
     pub(crate) series: Option<PathBuf>,
     pub(crate) shield_series: Option<PathBuf>,
-    captions: PathBuf,
+    pub(crate) captions: PathBuf,
     pub(crate) personal: BTreeMap<String, PathBuf>,
     pub(crate) preview_cache: PathBuf,
-    artwork: PathBuf,
+    pub(crate) artwork: PathBuf,
     pub(crate) db: Mutex<Connection>,
     pub(crate) ask: crate::ask::Sessions,
 }
@@ -328,6 +328,10 @@ pub async fn serve(
             "/msx/watched/{kind}/{id}/{value}",
             post(crate::details::set_watched),
         )
+        .route(
+            "/msx/fetch-subtitles/{id}",
+            post(crate::subtitles_fetch::fetch_for_movie),
+        )
         .route("/msx/details/{id}", get(crate::details::video))
         .route("/msx/media-info/{id}", get(crate::details::media_info))
         .route("/msx/show/{show}/details", get(crate::details::show))
@@ -537,17 +541,27 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
     tokio::task::block_in_place(|| {
         let db = app.database();
         let entries = catalog::movie_summaries(&db, &app.profile).map_err(internal)?;
-        let mut display = BTreeMap::new();
+        type MovieDisplay = (Option<(&'static str, PathBuf)>, bool);
+        let mut display: BTreeMap<String, MovieDisplay> = BTreeMap::new();
         if app.film.is_some() {
-            let mut stmt = db.prepare("SELECT id, coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.jellyfin_tag') IS NOT NULL THEN 'primary.jpg' END), json_extract(assets, '$.subtitles') != '{}' FROM film_assets WHERE json_extract(assets, '$.series') IS NULL").map_err(internal)?;
+            let mut stmt = db.prepare(
+                "SELECT id,
+                        coalesce(json_extract(assets, '$.poster'), CASE WHEN json_extract(assets,'$.tmdb_poster') IS NOT NULL THEN 'primary.jpg' END),
+                        coalesce(json_extract(assets, '$.backdrop'), CASE WHEN json_extract(assets,'$.tmdb_backdrop') IS NOT NULL THEN 'backdrop.jpg' END),
+                        json_extract(assets, '$.subtitles') != '{}' OR EXISTS(SELECT 1 FROM fetched_subtitles fs WHERE fs.movie_id=film_assets.id)
+                 FROM film_assets WHERE json_extract(assets, '$.series') IS NULL"
+            ).map_err(internal)?;
             let rows = stmt
                 .query_map([], |r| {
+                    let poster = r
+                        .get::<_, Option<String>>(1)?
+                        .map(|p| ("poster", PathBuf::from(p)));
+                    let backdrop = r
+                        .get::<_, Option<String>>(2)?
+                        .map(|b| ("backdrop", PathBuf::from(b)));
                     Ok((
                         r.get::<_, String>(0)?,
-                        (
-                            r.get::<_, Option<String>>(1)?.map(PathBuf::from),
-                            r.get::<_, bool>(2)?,
-                        ),
+                        (poster.or(backdrop), r.get::<_, bool>(3)?),
                     ))
                 })
                 .map_err(internal)?;
@@ -557,10 +571,12 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             }
         }
         for (id, files) in &app.library.movies {
-            display.insert(
-                id.clone(),
-                (files.poster.clone(), !files.subtitles.is_empty()),
-            );
+            let art = files
+                .poster
+                .clone()
+                .map(|p| ("poster", p))
+                .or_else(|| files.backdrop.clone().map(|b| ("backdrop", b)));
+            display.insert(id.clone(), (art, !files.subtitles.is_empty()));
         }
         const RANGE_SIZE: usize = 120;
         let mut movies: Vec<_> = entries
@@ -643,8 +659,8 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             if let Some((_, date)) = added.get(&movie.id) {
                 item["titleHeader"] = json!(format!("Added {date}"));
             }
-            if let Some(poster) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
-                item["image"] = json!(asset_url(&app, "poster", &movie.id, poster));
+            if let Some((kind, poster)) = display.get(&movie.id).and_then(|d| d.0.as_ref()) {
+                item["image"] = json!(asset_url(&app, kind, &movie.id, poster));
             } else {
                 item["icon"] = json!("movie");
             }
@@ -1101,14 +1117,25 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
     if id.starts_with("personal-") {
         return crate::personal::clip(app, id);
     }
-    let assets: String = app
-        .database()
-        .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(internal)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let (assets, fetched): (String, Vec<(String, String, String)>) = {
+        let db = app.database();
+        let assets: String = db
+            .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(internal)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let mut stmt = db
+            .prepare("SELECT lang, label, file FROM fetched_subtitles WHERE movie_id=?1")
+            .map_err(internal)?;
+        let fetched = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(internal)?;
+        (assets, fetched)
+    };
     let mut files: catalog::MovieFiles = serde_json::from_str(&assets).map_err(internal)?;
     let root = if files.series { &app.series } else { &app.film }
         .as_ref()
@@ -1120,27 +1147,21 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
     files.backdrop = files
         .backdrop
         .and_then(|p| crate::importer::resolve(root, &p).ok());
-    if let Some(remote) = files
-        .jellyfin_id
-        .as_deref()
-        .filter(|id| jellyfin::valid_id(id))
+    if files.poster.is_none()
+        && let Some(p) = files
+            .tmdb_poster
+            .as_deref()
+            .filter(|p| tmdb::valid_image_path(p))
     {
-        for (path, tag, suffix) in [
-            (&mut files.poster, &files.jellyfin_tag, ""),
-            (
-                &mut files.backdrop,
-                &files.jellyfin_backdrop_tag,
-                "-backdrop",
-            ),
-        ] {
-            if path.is_none()
-                && let Some(tag) = tag.as_deref()
-                && tag.len() == 24
-                && tag.bytes().all(|c| c.is_ascii_hexdigit())
-            {
-                *path = Some(app.artwork.join(format!("{remote}-{tag}{suffix}.jpg")));
-            }
-        }
+        files.poster = Some(tmdb::cache_file(&app.artwork, ImageKind::Poster, p));
+    }
+    if files.backdrop.is_none()
+        && let Some(b) = files
+            .tmdb_backdrop
+            .as_deref()
+            .filter(|p| tmdb::valid_image_path(p))
+    {
+        files.backdrop = Some(tmdb::cache_file(&app.artwork, ImageKind::Backdrop, b));
     }
     files.subtitles.retain(|_, t| {
         if let Ok(p) = crate::importer::resolve(&app.captions, &t.file) {
@@ -1150,6 +1171,19 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
             false
         }
     });
+    for (lang, label, rel) in fetched {
+        if !files.subtitles.contains_key(&lang)
+            && let Ok(resolved) = crate::importer::resolve(&app.captions, FsPath::new(&rel))
+        {
+            files.subtitles.insert(
+                lang,
+                catalog::Subtitle {
+                    label,
+                    file: resolved,
+                },
+            );
+        }
+    }
     Ok(files)
 }
 
@@ -1250,27 +1284,20 @@ fn artwork_path(app: &Pilot, id: &str, kind: ImageKind) -> ApiResult<(Option<Str
     let root = if files.series { &app.series } else { &app.film }
         .as_ref()
         .ok_or(StatusCode::NOT_FOUND)?;
-    let (local_path, tag, suffix) = match kind {
-        ImageKind::Poster => (files.poster, files.jellyfin_tag, ""),
-        ImageKind::Backdrop => (files.backdrop, files.jellyfin_backdrop_tag, "-backdrop"),
+    let (local_path, tmdb_path) = match kind {
+        ImageKind::Poster => (files.poster, files.tmdb_poster),
+        ImageKind::Backdrop => (files.backdrop, files.tmdb_backdrop),
     };
     if let Some(local) = local_path
         && let Ok(resolved) = crate::importer::resolve(root, &local)
     {
         return Ok((None, resolved));
     }
-    if let Some(remote) = files
-        .jellyfin_id
-        .as_deref()
-        .filter(|id| jellyfin::valid_id(id))
-        && let Some(tag) = tag.as_deref()
-        && tag.len() == 24
-        && tag.bytes().all(|c| c.is_ascii_hexdigit())
+    if let Some(tmdb_path) = tmdb_path
+        && tmdb::valid_image_path(&tmdb_path)
     {
-        return Ok((
-            Some(remote.to_owned()),
-            app.artwork.join(format!("{remote}-{tag}{suffix}.jpg")),
-        ));
+        let cache = tmdb::cache_file(&app.artwork, kind, &tmdb_path);
+        return Ok((Some(tmdb_path), cache));
     }
     Err(StatusCode::NOT_FOUND)
 }
@@ -1282,18 +1309,16 @@ async fn artwork_file(
     req: Request,
 ) -> ApiResult<Response> {
     let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
-    let (remote, image) = tokio::task::block_in_place(|| artwork_path(&app, id, kind))?;
-    if let Some(remote) = remote {
+    let (tmdb_path, image) = tokio::task::block_in_place(|| artwork_path(&app, id, kind))?;
+    if let Some(tmdb_path) = tmdb_path {
         if !file.ends_with(".jpg") {
             return Err(StatusCode::NOT_FOUND);
         }
-        let connection = tokio::task::block_in_place(|| jellyfin::connection(&app.database()))
-            .map_err(internal)?;
         static ARTWORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
         return crate::personal::cached_jpeg(
             image,
             &ARTWORK,
-            move |temp| jellyfin::image(connection, &remote, kind, temp),
+            move |temp| tmdb::fetch_image(&tmdb_path, kind, temp),
             req,
         )
         .await;

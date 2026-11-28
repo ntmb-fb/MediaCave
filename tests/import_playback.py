@@ -69,14 +69,11 @@ buttons = json.loads(request(detail_url.path + "?" + detail_url.query)[1])["page
 assert buttons[0]["action"].endswith(f"/msx/play/{movie_id}?player=html5x")
 assert buttons[1]["label"] == "Media info"
 summary = next(item["text"] for item in buttons if "text" in item)
-assert "{ico:msx-white:high-quality}" in summary and "H.264" in summary
-assert "{ico:msx-white:volume-up}" in summary and "DTS" in summary and "Dolby Digital" in summary
 assert "{ico:msx-white:subtitles}" in summary
 tracks = json.loads(
     request(urlsplit(buttons[1]["action"].removeprefix("content:")).path)[1]
 )["items"]
-assert any("Dolby Digital" in row["title"] for row in tracks)
-assert any("DTS" in row["title"] for row in tracks)
+assert any("Matroska" in row["title"] for row in tracks)
 assert any("English" in row["title"] and "Subtitle" in row["title"] for row in tracks)
 assert len(matches) == 1 and movie_id.startswith("film-")
 lg = play("html5x")["data"]["properties"]

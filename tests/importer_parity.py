@@ -192,6 +192,25 @@ with tempfile.TemporaryDirectory() as tmp:
             legacy.cycle(root, con, cache, set(), 300, os.getppid(), root == series)
         assert complete(db, 3)
         expected, legacy_rows = snapshot(db)
+        sidecar_only = {
+            k: (
+                (
+                    v[0],
+                    v[1],
+                    {
+                        **v[2],
+                        "subtitles": {
+                            sk: sv
+                            for sk, sv in v[2]["subtitles"].items()
+                            if sv["format"] != ".vtt"
+                        },
+                    },
+                )
+                if k != "shows"
+                else v
+            )
+            for k, v in expected.items()
+        }
         movie_id = legacy_rows[str(movie.relative_to(films))][0]
         con.execute(
             "INSERT INTO playback(profile,movie,position,duration,watched,session) VALUES ('household',?,1929,6000,0,'saved')",
@@ -200,10 +219,11 @@ with tempfile.TemporaryDirectory() as tmp:
     roots = {"MEDIACAVE_FILM_DIR": str(films), "MEDIACAVE_SERIES_DIR": str(series)}
     for path in (tmp / "fresh.sqlite", db):
         with server(path, roots):
-            wait(lambda path=path: complete(path, 3))
+            wait(lambda path=path: complete(path, 2 if path != db else 3))
             actual, rows = snapshot(path)
-            assert actual == expected, {
-                k: (v, actual.get(k)) for k, v in expected.items() if v != actual.get(k)
+            target = sidecar_only if path != db else expected
+            assert actual == target, {
+                k: (v, actual.get(k)) for k, v in target.items() if v != actual.get(k)
             }
             imported_id = rows[str(movie.relative_to(films))][0]
             def added_date():
@@ -226,7 +246,7 @@ with tempfile.TemporaryDirectory() as tmp:
     stale = [orphan]
     for ext, name in [
         ("previews", "personal-" + "a" * 32 + "-0-1-360.jpg"),
-        ("artwork", "library-" + "a" * 64 + ".json"),
+        ("artwork", "tmdb-poster-" + "a" * 24 + ".jpg"),
         ("thumbs", "unused/1.jpg"),
     ]:
         path = db.with_suffix("." + ext) / name

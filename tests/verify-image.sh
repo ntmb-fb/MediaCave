@@ -17,7 +17,7 @@ trap cleanup EXIT
 sh examples/make-pilot-media.sh "$fixtures/media"
 mkdir -p "$fixtures/film/T"
 cp "$fixtures/media/two-tracks.mkv" "$fixtures/film/T/Test Film (2020).mkv"
-for lang in da vi es; do
+for lang in da en vi es; do
   cp "$fixtures/media/sample.en.srt" "$fixtures/film/T/Test Film (2020).$lang.srt"
 done
 docker run -d --name mediacave-smoke \
