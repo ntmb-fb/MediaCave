@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.6`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.4.7`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -67,7 +67,9 @@ Saved titles remain available during a rescan. A completed scan removes titles t
 MediaCave limits each preview to 60 seconds and each subtitle extraction to 15 minutes.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 New movies appear in **Movies** and **Movies in VLC**.
-If a list contains more than 120 movies, select a title range to browse it.
+Select **Sort movies** to sort by title or release year in either direction.
+If a list contains more than 120 movies, select a range to browse it.
+Movies with an unknown release year appear last in both year orders.
 The importer reads local movie NFO files and poster images when available.
 It skips Synology metadata, extras folders, and files already mounted in the pilot.
 The saved position follows the movie ID across scans and restarts.

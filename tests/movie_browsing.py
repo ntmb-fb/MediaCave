@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
     movies = [
         dict(template, id=f"id-{i:04}", title=f"Movie {i:04}") for i in range(1726)
     ]
+    for i, movie in enumerate(movies):
+        if i % 7:
+            movie["year"] = 1990 + i % 30
     manifest.write_text(json.dumps({"movies": movies, "albums": []}))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -46,8 +49,11 @@ with tempfile.TemporaryDirectory() as tmp:
         for label in ("Movies", "Movies in VLC"):
             listing = get(next(item["data"] for item in menu if item["label"] == label))
             assert "1726" in listing["headline"] and len(listing["items"]) < 672
+            sort_tile, *groups = listing["items"]
+            assert sort_tile["title"] == "Sort movies"
+            choices = get(sort_tile["action"].removeprefix("content:"))["items"]
             titles = []
-            for group in listing["items"]:
+            for group in groups:
                 url = group["action"].removeprefix("content:")
                 group_page = get(url)
                 assert group_page["template"]["layout"] == "0,0,3,6"
@@ -61,6 +67,23 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert get(detail)["pages"]
                 assert get(url)["items"] == items
             assert titles == [movie["title"] for movie in movies]
+            for choice in choices:
+                order = choice["title"]
+                ordered = get(choice["action"].removeprefix("content:"))
+                sorted_titles = []
+                for group in ordered["items"][1:]:
+                    items = get(group["action"].removeprefix("content:"))["items"]
+                    sorted_titles.extend(item["title"] for item in items)
+                expected = movies
+                if order == "Title Z–A":
+                    expected = list(reversed(movies))
+                elif order in ("Newest first", "Oldest first"):
+                    sign = -1 if order == "Newest first" else 1
+                    expected = sorted(movies, key=lambda m: ("year" not in m, sign * m.get("year", 0)))
+                assert sorted_titles == [m["title"] for m in expected], order
+            assert {item["title"] for item in choices} == {
+                "Title A–Z", "Title Z–A", "Newest first", "Oldest first",
+            }
         assert get(base + "/msx/movies.json?player=html5x")["items"] == []
     finally:
         server.terminate()

@@ -71,6 +71,37 @@ impl Player {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum MovieSort {
+    #[default]
+    Title,
+    Reverse,
+    Newest,
+    Oldest,
+}
+
+impl MovieSort {
+    fn option(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Title => ("title", "Title A–Z"),
+            Self::Reverse => ("reverse", "Title Z–A"),
+            Self::Newest => ("newest", "Newest first"),
+            Self::Oldest => ("oldest", "Oldest first"),
+        }
+    }
+
+    fn range_label(self, movie: &catalog::Movie) -> String {
+        match self {
+            Self::Newest | Self::Oldest => movie.year.map_or_else(
+                || format!("Year unknown · {}", movie.title),
+                |year| format!("{year} · {}", movie.title),
+            ),
+            _ => movie.title.clone(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct PlayerQuery {
     #[serde(default)]
@@ -81,9 +112,20 @@ pub(crate) struct PlayerQuery {
     #[serde(default)]
     all: bool,
     range: Option<usize>,
+    #[serde(default)]
+    sort: MovieSort,
 }
 
 impl PlayerQuery {
+    fn movie_list_url(&self, base: &str, sort: MovieSort) -> String {
+        format!(
+            "{base}/msx/movies.json?player={}&all={}&sort={}",
+            self.navigation(),
+            self.all,
+            sort.option().0
+        )
+    }
+
     pub(crate) fn navigation(&self) -> String {
         if self.shield {
             format!("{}&shield=true", self.player.name())
@@ -221,6 +263,7 @@ pub async fn serve(
         .route("/msx/start.json", get(start))
         .route("/msx/menu.json", get(menu))
         .route("/msx/movies.json", get(movies_page))
+        .route("/msx/movie-sort.json", get(movie_sort_page))
         .route(
             "/msx/watched/{kind}/{id}/{value}",
             post(crate::details::set_watched),
@@ -368,6 +411,25 @@ async fn menu(State(app): App, Query(query): Query<MenuQuery>) -> ApiResult<Json
     Ok(Json(json!({"headline": "BuiMediaCave", "menu": menu})))
 }
 
+async fn movie_sort_page(State(app): App, Query(query): Query<PlayerQuery>) -> Json<Value> {
+    let items = [
+        MovieSort::Title,
+        MovieSort::Reverse,
+        MovieSort::Newest,
+        MovieSort::Oldest,
+    ]
+    .into_iter()
+    .map(|sort| {
+        json!({
+            "title": sort.option().1,
+            "icon": if sort == query.sort { "check" } else { "sort" },
+            "action": format!("content:{}", query.movie_list_url(&app.base, sort)),
+        })
+    })
+    .collect();
+    Json(page("Sort movies", items))
+}
+
 async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
         let db = app.database();
@@ -398,7 +460,7 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             );
         }
         const RANGE_SIZE: usize = 120;
-        let movies: Vec<_> = entries
+        let mut movies: Vec<_> = entries
             .into_iter()
             .filter(|entry| {
                 query.all
@@ -407,6 +469,20 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             })
             .collect();
         drop(db);
+        match query.sort {
+            MovieSort::Title => {}
+            MovieSort::Reverse => movies.reverse(),
+            MovieSort::Newest => movies.sort_by_key(|e| std::cmp::Reverse(e.movie.year)),
+            MovieSort::Oldest => movies.sort_by_key(|e| (e.movie.year.is_none(), e.movie.year)),
+        }
+        let sort_tile = || {
+            json!({
+                "title": "Sort movies",
+                "titleFooter": query.sort.option().1,
+                "icon": "sort",
+                "action": format!("content:{}/msx/movie-sort.json?player={}&all={}&sort={}", app.base, query.navigation(), query.all, query.sort.option().0),
+            })
+        };
         let total = movies.len();
         let mut title = "Movies".to_owned();
         let mut visible = movies.as_slice();
@@ -419,18 +495,19 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             visible = &movies[start..end];
             title = format!("Movies {}–{end} of {total}", start + 1);
         } else if total > RANGE_SIZE {
-            let groups = movies.chunks(RANGE_SIZE).enumerate().map(|(index, chunk)| {
+            let mut groups: Vec<_> = movies.chunks(RANGE_SIZE).enumerate().map(|(index, chunk)| {
                 let start = index * RANGE_SIZE;
                 json!({
-                    "title": format!("{} – {}", chunk[0].movie.title, chunk[chunk.len()-1].movie.title),
+                    "title": format!("{} – {}", query.sort.range_label(&chunk[0].movie), query.sort.range_label(&chunk[chunk.len()-1].movie)),
                     "titleFooter": format!("Movies {}–{} of {total}", start + 1, start + chunk.len()),
                     "icon": "folder",
-                    "action": format!("content:{}/msx/movies.json?player={}&all={}&range={index}", app.base, query.navigation(), query.all)
+                    "action": format!("content:{}&range={index}", query.movie_list_url(&app.base, query.sort))
                 })
             }).collect();
+            groups.insert(0, sort_tile());
             return Ok(Json(page(&format!("Movies ({total})"), groups)));
         }
-        let items = visible.iter().map(|entry| {
+        let mut items: Vec<_> = visible.iter().map(|entry| {
             let movie = &entry.movie;
             let footer = playback_footer(entry.playback.position_seconds, entry.playback.watched, movie.year);
             let mut item = json!({
@@ -445,6 +522,9 @@ async fn movies_page(State(app): App, Query(query): Query<PlayerQuery>) -> ApiRe
             }
             item
         }).collect();
+        if query.range.is_none() && total > 1 {
+            items.insert(0, sort_tile());
+        }
         let mut posters = page(&title, items);
         posters["template"]["layout"] = json!("0,0,3,6");
         posters["template"]["imageFiller"] = json!("fit");
