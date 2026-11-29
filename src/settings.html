@@ -2,6 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" href="/tv/logo-mark.png">
 <title>Library settings · Bui’s Media Cave</title>
 <style>
 :root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(11,15,23,.92);--border:rgba(255,255,255,.09);--text:#f3f5f8;--muted:#9ba7bb;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:84px;--ease:cubic-bezier(.22,1,.36,1);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
@@ -10,10 +11,12 @@ body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(circ
 .rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:var(--glass);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .24s var(--ease),box-shadow .24s var(--ease);overflow:hidden}
 .rail.expanded{width:244px;box-shadow:18px 0 48px rgba(0,0,0,.68)}
 .rail.pinned{width:244px;box-shadow:none}
-.brand{display:flex;align-items:center;gap:14px;padding:10px 12px 20px;white-space:nowrap}
-.brand-mark{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--gold),var(--gold-deep));display:flex;align-items:center;justify-content:center;color:#111;font-weight:900;font-size:18px;flex-shrink:0;box-shadow:0 6px 22px rgba(245,181,61,.35)}
-.brand-name{font-size:17px;font-weight:800;letter-spacing:-.03em;opacity:0;transition:opacity .2s var(--ease)}
-.rail.expanded .brand-name{opacity:1}
+.brand{position:relative;display:flex;align-items:center;height:48px;margin-bottom:14px;padding:0 10px;white-space:nowrap}
+.brand-logo-mark{width:40px;height:40px;object-fit:contain;flex-shrink:0;transition:opacity .18s var(--ease)}
+.brand-logo-full{position:absolute;left:12px;height:38px;width:auto;max-width:196px;object-fit:contain;opacity:0;pointer-events:none;transition:opacity .2s var(--ease)}
+.rail.expanded .brand-logo-mark{opacity:0}
+.rail.expanded .brand-logo-full{opacity:1}
+.header-logo{height:38px;width:auto;display:block;object-fit:contain}
 .nav-item{display:flex;align-items:center;gap:16px;padding:13px 16px;border-radius:12px;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left;transition:background .18s var(--ease),color .18s var(--ease),transform .18s var(--ease)}
 .nav-item svg{width:24px;height:24px;flex-shrink:0}
 .nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .18s var(--ease)}
@@ -57,7 +60,7 @@ summary{cursor:pointer}
 </style>
 <nav id="rail" class="rail" aria-label="Primary"></nav>
 <div class="settings-shell">
-<header><span>Bui’s Media Cave</span><small>Settings</small></header>
+<header><img class="header-logo" src="/tv/logo.png" alt="Bui’s Media Cave"><small>Settings</small></header>
 <main>
 <h1>Library settings</h1>
 <article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
@@ -167,7 +170,7 @@ function renderSettingsRail(sections={}){
  const nav=el('rail');
  nav.replaceChildren();
  const brand=document.createElement('div');brand.className='brand';
- brand.innerHTML='<div class="brand-mark">B</div><div class="brand-name">Bui’s Media Cave</div>';
+ brand.innerHTML='<img class="brand-logo-mark" src="/tv/logo-mark.png" alt="Bui’s Media Cave"><img class="brand-logo-full" src="/tv/logo.png" alt="Bui’s Media Cave">';
  nav.append(brand);
  const addItem=cfg=>{
   const btn=document.createElement('button');btn.type='button';

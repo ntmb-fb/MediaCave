@@ -283,6 +283,8 @@ with tempfile.TemporaryDirectory() as tmp:
         _, _, settings_html = call(base + "/settings")
         assert b'id="rail"' in settings_html and b"mediacave_rail_pinned" in settings_html
         assert b"#080a0f" in settings_html and b"#f5b53d" in settings_html
+        assert call(base + "/tv/logo.png")[2].startswith(b"\x89PNG")
+        assert call(base + "/tv/logo-mark.png")[2].startswith(b"\x89PNG")
 
         lg0 = post_json(base + "/settings/api/get_lg_devmode", {})
         assert lg0["enabled"] is False and lg0["has_token"] is False

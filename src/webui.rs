@@ -5,8 +5,8 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
-    response::Html,
+    http::{StatusCode, header},
+    response::{Html, IntoResponse},
     routing::{get, post},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,6 +22,8 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
     Router::new()
         .route("/tv", get(index))
         .route("/tv/", get(index))
+        .route("/tv/logo.png", get(logo_full))
+        .route("/tv/logo-mark.png", get(logo_mark))
         .route("/tv/api/bootstrap", get(bootstrap))
         .route("/tv/api/movies", get(movies))
         .route("/tv/api/shows", get(shows))
@@ -41,6 +43,20 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("tv/index.html"))
+}
+
+async fn logo_full() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("tv/logo.png").as_slice(),
+    )
+}
+
+async fn logo_mark() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("tv/logo-mark.png").as_slice(),
+    )
 }
 
 struct MediaCard {

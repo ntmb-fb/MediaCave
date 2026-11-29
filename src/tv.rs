@@ -462,7 +462,9 @@ fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
     {
         Some("no-store")
     } else if status.is_success()
-        && (path.starts_with("/media/poster/")
+        && (path == "/tv/logo.png"
+            || path == "/tv/logo-mark.png"
+            || path.starts_with("/media/poster/")
             || path.starts_with("/media/backdrop/")
             || path.starts_with("/media/show-poster/")
             || path.starts_with("/media/album-preview/")

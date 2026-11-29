@@ -39,7 +39,7 @@ jobs:
         run: |
           rm -rf dist/webos-stage
           mkdir -p dist/webos-stage
-          cp launchers/webos/appinfo.json launchers/webos/index.html launchers/webos/icon.png launchers/webos/largeIcon.png dist/webos-stage/
+          cp launchers/webos/appinfo.json launchers/webos/index.html launchers/webos/logo.png launchers/webos/icon.png launchers/webos/largeIcon.png dist/webos-stage/
           npx --yes --package @webos-tools/cli ares-package dist/webos-stage -o dist
           test -f dist/com.buimediacave.tv_1.0.0_all.ipk
 
