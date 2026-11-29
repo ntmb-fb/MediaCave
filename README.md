@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:0.5.9`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.1`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -345,3 +345,7 @@ The SSH account must be able to run `docker exec` on the NAS.
 Try “Find Baseline and tell me how far I watched” or “Suggest an unwatched movie under 90 minutes.”
 MCP uses the profile supplied to the command. Its SQLite connection opens read-only.
 The available tools are `search_movies`, `recommend_movies`, and `movie_details`.
+
+## Credits
+
+- **Sino-Vietnamese (Hán Việt) dictionary:** Built from Unicode Unihan readings, [`ryanphung/chinese-hanviet-cognates`](https://github.com/ryanphung/chinese-hanviet-cognates) (`inputs/phienam.txt`), and [`ph0ngp/hanviet-pinyin-wordlist`](https://github.com/ph0ngp/hanviet-pinyin-wordlist) (MIT License, Phong Phan).

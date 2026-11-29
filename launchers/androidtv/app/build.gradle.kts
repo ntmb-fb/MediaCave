@@ -11,8 +11,8 @@ android {
         applicationId = "com.buimediacave.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 10001
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.0.1"
     }
 
     buildTypes {

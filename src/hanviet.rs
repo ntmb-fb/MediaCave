@@ -7,7 +7,7 @@ static DICT: LazyLock<HashMap<char, String>> = LazyLock::new(|| {
     decoder
         .read_to_string(&mut raw)
         .expect("Valid embedded hanviet dictionary");
-    let mut map = HashMap::with_capacity(10_000);
+    let mut map = HashMap::with_capacity(22_000);
     for line in raw.lines() {
         let Some((hex, reading)) = line.split_once('\t') else {
             continue;
@@ -151,6 +151,10 @@ mod tests {
             to_han_viet("哪吒：魔童降世2").as_deref(),
             Some("Na Tra: Ma Đồng Giáng Thế 2")
         );
+        assert_eq!(to_han_viet("赵子龙").as_deref(), Some("Triệu Tử Long"));
+        assert_eq!(to_han_viet("趙子龍").as_deref(), Some("Triệu Tử Long"));
+        assert_eq!(to_han_viet("诸葛亮").as_deref(), Some("Chư Cát Lượng"));
+        assert_eq!(to_han_viet("刘备").as_deref(), Some("Lưu Bị"));
     }
 
     #[test]
