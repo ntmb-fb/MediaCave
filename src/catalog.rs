@@ -48,6 +48,10 @@ struct AlbumInput {
 pub struct Movie {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_language: Option<String>,
     pub year: Option<u16>,
     pub runtime_minutes: Option<u32>,
     pub overview: Option<String>,

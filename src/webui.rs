@@ -57,9 +57,16 @@ struct MediaCard {
 
 impl MediaCard {
     fn to_json(&self) -> Value {
+        let han_viet_title = crate::hanviet::for_title(
+            self.movie.original_title.as_deref(),
+            self.movie.original_language.as_deref(),
+        );
         json!({
             "id": self.movie.id,
             "title": self.movie.title,
+            "original_title": self.movie.original_title,
+            "original_language": self.movie.original_language,
+            "han_viet_title": han_viet_title,
             "year": self.movie.year,
             "runtime_minutes": self.movie.runtime_minutes,
             "overview": self.movie.overview,
@@ -308,9 +315,16 @@ async fn shows(State(app): App) -> ApiResult<Json<Value>> {
             let (id, meta_raw, has_poster, episode_count, watched_count, season_count) =
                 row.map_err(internal)?;
             let meta: catalog::Movie = serde_json::from_str(&meta_raw).map_err(internal)?;
+            let han_viet_title = crate::hanviet::for_title(
+                meta.original_title.as_deref(),
+                meta.original_language.as_deref(),
+            );
             items.push(json!({
                 "id": id,
                 "title": meta.title,
+                "original_title": meta.original_title,
+                "original_language": meta.original_language,
+                "han_viet_title": han_viet_title,
                 "year": meta.year,
                 "overview": meta.overview,
                 "genres": meta.genres,
@@ -382,9 +396,16 @@ async fn show_details(State(app): App, Path(id): Path<String>) -> ApiResult<Json
             .into_iter()
             .map(|(season, episodes)| json!({ "season": season, "episodes": episodes }))
             .collect();
+        let han_viet_title = crate::hanviet::for_title(
+            meta.original_title.as_deref(),
+            meta.original_language.as_deref(),
+        );
         Ok(Json(json!({
             "id": id,
             "title": meta.title,
+            "original_title": meta.original_title,
+            "original_language": meta.original_language,
+            "han_viet_title": han_viet_title,
             "year": meta.year,
             "overview": meta.overview,
             "genres": meta.genres,
@@ -483,9 +504,16 @@ async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Valu
         let file_size_bytes = std::fs::metadata(&files.video).ok().map(|m| m.len());
         let subtitles = build_subtitles_list(&app, &files, &id);
 
+        let han_viet_title = crate::hanviet::for_title(
+            entry.movie.original_title.as_deref(),
+            entry.movie.original_language.as_deref(),
+        );
         Ok(Json(json!({
             "id": entry.movie.id,
             "title": entry.movie.title,
+            "original_title": entry.movie.original_title,
+            "original_language": entry.movie.original_language,
+            "han_viet_title": han_viet_title,
             "year": entry.movie.year,
             "runtime_minutes": entry.movie.runtime_minutes,
             "overview": entry.movie.overview,
@@ -766,9 +794,16 @@ async fn ask(State(app): App, Json(body): Json<AskBody>) -> ApiResult<Json<Value
                         .as_deref()
                         .map(|path| asset_url(&app, "poster", mid, path))
                         .or_else(|| backdrop.clone());
+                    let han_viet_title = crate::hanviet::for_title(
+                        entry.movie.original_title.as_deref(),
+                        entry.movie.original_language.as_deref(),
+                    );
                     movies.push(json!({
                         "id": entry.movie.id,
                         "title": entry.movie.title,
+                        "original_title": entry.movie.original_title,
+                        "original_language": entry.movie.original_language,
+                        "han_viet_title": han_viet_title,
                         "year": entry.movie.year,
                         "overview": entry.movie.overview,
                         "poster": poster,

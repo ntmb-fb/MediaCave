@@ -33,6 +33,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
 
 .rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:rgba(11,15,23,.92);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .24s var(--ease),box-shadow .24s var(--ease);flex-shrink:0;overflow:hidden}
 .rail.expanded{width:244px;box-shadow:18px 0 48px rgba(0,0,0,.68)}
+.rail.pinned{width:244px;box-shadow:none}
 .brand{display:flex;align-items:center;gap:14px;padding:10px 12px 20px;white-space:nowrap}
 .brand-mark{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--gold),var(--gold-deep));display:flex;align-items:center;justify-content:center;color:#111;font-weight:900;font-size:18px;flex-shrink:0;box-shadow:0 6px 22px rgba(245,181,61,.35)}
 .brand-name{font-size:17px;font-weight:800;letter-spacing:-.03em;opacity:0;transition:opacity .2s var(--ease)}
@@ -42,13 +43,19 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
 .nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .18s var(--ease)}
 .rail.expanded .nav-label{opacity:1}
 .nav-item.active{color:var(--text);background:rgba(255,255,255,.08)}
+.nav-item.pin-active{color:var(--gold)}
 .nav-item.focused,.nav-item:hover{color:#111;background:var(--gold);transform:translateX(2px)}
 .nav-spacer{flex:1}
 
-.main{position:relative;z-index:10;flex:1;margin-left:var(--rail-w);height:100vh;overflow-y:auto;overflow-x:hidden;padding:30px 44px 70px;scroll-behavior:smooth}
+.main{position:relative;z-index:10;flex:1;margin-left:var(--rail-w);height:100vh;overflow-y:auto;overflow-x:hidden;padding:30px 44px 70px;scroll-behavior:smooth;transition:margin-left .24s var(--ease)}
+body.rail-pinned .main{margin-left:244px}
 .hero{min-height:54vh;display:flex;flex-direction:column;justify-content:flex-end;padding:24px 0 32px;max-width:780px}
 .hero-kicker{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);margin-bottom:10px}
 .hero-title{font-size:clamp(32px,4.2vw,56px);font-weight:800;letter-spacing:-.035em;line-height:1.05;margin-bottom:12px;text-shadow:0 4px 28px rgba(0,0,0,.7)}
+.hero-orig{font-size:clamp(14px,1.5vw,19px);color:var(--muted);margin:-6px 0 12px;font-weight:500;letter-spacing:-.01em}
+.detail-orig{font-size:clamp(14px,1.4vw,18px);color:var(--muted);margin:-4px 0 12px;font-weight:500}
+.card-orig{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px;margin-top:-5px}
+.orig-hv{color:#e7c278}
 .hero-meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--muted);font-size:15px;margin-bottom:14px}
 .pill{padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.1);color:var(--text);font-size:13px;font-weight:600;backdrop-filter:blur(8px)}
 .pill.gold{background:rgba(245,181,61,.18);color:var(--gold);border:1px solid rgba(245,181,61,.35)}
@@ -232,6 +239,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     focusedEl: null,
     lastMainEl: null,
     railHovered: false,
+    railPinned: false,
     lastMouseX: -1,
     lastMouseY: -1,
     bgSlot: 0,
@@ -254,6 +262,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     photos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>',
     videos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
     ask: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V21c0 .55.45 1 1 1s1-.45 1-1v-3.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>',
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
     info: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></svg>',
@@ -328,9 +337,35 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     next.src = url;
   }
 
+  function readPinnedPref() {
+    try { return localStorage.getItem("mediacave_rail_pinned") === "1"; } catch (e) { return false; }
+  }
+
+  function savePinnedPref(val) {
+    try { localStorage.setItem("mediacave_rail_pinned", val ? "1" : "0"); } catch (e) {}
+  }
+
+  state.railPinned = readPinnedPref();
+  if (state.railPinned) document.body.classList.add("rail-pinned");
+
   function updateRailExpanded() {
     var inRail = !!(state.focusedEl && state.focusedEl.getAttribute("data-nav") === "rail");
-    el("rail").classList.toggle("expanded", state.layer === "main" && (inRail || state.railHovered));
+    var isMain = state.layer === "main";
+    el("rail").classList.toggle("expanded", isMain && (state.railPinned || inRail || state.railHovered));
+    el("rail").classList.toggle("pinned", isMain && state.railPinned);
+  }
+
+  function toggleRailPin() {
+    state.railPinned = !state.railPinned;
+    savePinnedPref(state.railPinned);
+    document.body.classList.toggle("rail-pinned", state.railPinned);
+    var btn = el("rail").querySelector('[data-route="pin"]');
+    if (btn) {
+      btn.classList.toggle("pin-active", state.railPinned);
+      var lbl = btn.querySelector(".nav-label");
+      if (lbl) lbl.textContent = state.railPinned ? "Unpin menu" : "Pin menu";
+    }
+    updateRailExpanded();
   }
 
   function visibleInGroup(group) {
@@ -499,6 +534,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
         it.icon + '<span class="nav-label">' + esc(it.label) + "</span></button>";
     }
     html += '<div class="nav-spacer"></div>';
+    html += '<button class="nav-item' + (state.railPinned ? " pin-active" : "") + '" data-nav="rail" data-route="pin">' +
+      ICONS.pin + '<span class="nav-label">' + (state.railPinned ? "Unpin menu" : "Pin menu") + "</span></button>";
     html += '<button class="nav-item" data-nav="rail" data-route="settings">' +
       ICONS.settings + '<span class="nav-label">Settings</span></button>';
     el("rail").innerHTML = html;
@@ -507,11 +544,28 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     for (var j = 0; j < btns.length; j++) {
       btns[j].onclick = function () {
         var r = this.getAttribute("data-route");
+        if (r === "pin") { toggleRailPin(); return; }
         if (r === "settings") { location.href = "/settings"; return; }
         if (r === "ask") { openAskModal(); return; }
         navigate(r);
       };
     }
+  }
+
+  function originalLine(item, cls) {
+    if (!item) return "";
+    var title = (item.title || "").trim();
+    var orig = (item.original_title || "").trim();
+    var hv = (item.han_viet_title || "").trim();
+    var parts = [];
+    if (orig && orig.toLowerCase() !== title.toLowerCase()) {
+      parts.push('<span class="orig-native">' + esc(orig) + "</span>");
+    }
+    if (hv) {
+      parts.push('<span class="orig-hv">' + esc(hv) + "</span>");
+    }
+    if (!parts.length) return "";
+    return '<div class="' + cls + '">' + parts.join('<span class="orig-sep"> · </span>') + "</div>";
   }
 
   function cardHtml(item, landscape) {
@@ -523,7 +577,9 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
       ? ("S" + item.series.season + " E" + item.series.episode + (item.position >= 1 ? " · " + fmtTime(item.position) : ""))
       : (item.position >= 1 ? "Resume · " + fmtTime(item.position) : (item.watched ? "Watched" : (item.year || "")));
     var heroAttr = esc(JSON.stringify({
-      id: item.id, title: item.title, year: item.year, runtime_minutes: item.runtime_minutes,
+      id: item.id, title: item.title, original_title: item.original_title,
+      original_language: item.original_language, han_viet_title: item.han_viet_title,
+      year: item.year, runtime_minutes: item.runtime_minutes,
       genres: item.genres, overview: item.overview, position: item.position,
       backdrop: item.backdrop, poster: item.poster, series: item.series
     }));
@@ -534,6 +590,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
       (pct > 0 && !item.watched ? '<div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div>' : "") +
       "</div>" +
       '<div class="card-title">' + esc(item.title) + "</div>" +
+      originalLine(item, "card-orig") +
       (sub ? '<div class="card-sub">' + esc(sub) + "</div>" : "") +
       "</button>";
   }
@@ -551,6 +608,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     h.innerHTML =
       '<div class="hero-kicker">' + (item.series ? "Now Watching" : "Featured") + "</div>" +
       '<div class="hero-title">' + esc(item.title) + "</div>" +
+      originalLine(item, "hero-orig") +
       '<div class="hero-meta">' + pills.join("") + "</div>" +
       (item.overview ? '<div class="hero-plot">' + esc(item.overview) + "</div>" : "") +
       '<div class="btn-row">' +
@@ -667,6 +725,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
         (allWatched ? '<div class="badge-watched">✓</div>' : "") +
         "</div>" +
         '<div class="card-title">' + esc(s.title) + "</div>" +
+        originalLine(s, "card-orig") +
         '<div class="card-sub">' + (allWatched ? "Watched" : (s.episode_count + " episodes")) + "</div>" +
         "</button>";
     }
@@ -701,7 +760,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     if (!s) return;
     if (s.poster) setAmbient(s.poster);
     var html = '<div class="btn-row" style="margin-bottom:18px"><button class="btn" data-nav="main" id="backShows">← TV Shows</button><button class="btn" data-nav="main" id="showFetchTmdb">Fetch TMDB info</button></div>';
-    html += '<div class="hero" style="min-height:auto;padding-top:0"><div class="hero-title">' + esc(s.title) + "</div>";
+    html += '<div class="hero" style="min-height:auto;padding-top:0"><div class="hero-title">' + esc(s.title) + "</div>" + originalLine(s, "hero-orig");
     if (s.overview) html += '<div class="hero-plot">' + esc(s.overview) + "</div>";
     html += "</div><div class='season-tabs'>";
     var seasons = s.seasons || [];
@@ -765,6 +824,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     el("overlay").innerHTML = "";
     state.layer = "main";
     state.focusedEl = null;
+    updateRailExpanded();
     ensureFocus();
   }
 
@@ -784,6 +844,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
         '<div class="detail-poster">' + (d.poster ? '<img src="' + esc(d.poster) + '" alt="">' : '<div class="thumb-fallback">' + esc(d.title) + "</div>") + "</div>" +
         '<div class="detail-body">' +
           "<h1>" + esc(d.title) + "</h1>" +
+          originalLine(d, "detail-orig") +
           '<div class="hero-meta">' + pills.join("") + "</div>" +
           (d.overview ? '<div class="detail-plot">' + esc(d.overview) + "</div>" : "") +
           '<div class="detail-credits">' +
@@ -1446,7 +1507,18 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
   api("/tv/api/bootstrap").then(function (b) {
     state.boot = b;
     renderRail();
-    renderHome();
+    updateRailExpanded();
+    var h = (location.hash || "").replace(/^#/, "");
+    if (h === "movies" || h === "shows" || h === "photos" || h === "videos") {
+      if (history.replaceState) history.replaceState(null, "", location.pathname + location.search);
+      navigate(h);
+    } else if (h === "ask") {
+      if (history.replaceState) history.replaceState(null, "", location.pathname + location.search);
+      renderHome();
+      openAskModal();
+    } else {
+      renderHome();
+    }
   }).catch(function () { toast("Cannot connect to MediaCave server."); });
 }());
 </script>

@@ -80,7 +80,11 @@ pub fn metadata(path: &Path, doc: Option<&Document>, id: &str, fallback: Option<
     }
     if let Some(doc) = doc {
         let node = doc.root_element();
-        for (key, tag) in [("title", "title"), ("overview", "plot")] {
+        for (key, tag) in [
+            ("title", "title"),
+            ("original_title", "originaltitle"),
+            ("overview", "plot"),
+        ] {
             if let Some(t) = text(node, tag) {
                 v[key] = json!(t);
             }

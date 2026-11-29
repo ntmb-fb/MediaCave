@@ -108,6 +108,25 @@ fn overview(
             .map(|genre| format!("{{col:{PLEX_MUTED}}}{}{{col}}", escape_msx(genre))),
     );
     let mut text = Vec::new();
+    let orig = movie
+        .original_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(movie.title.trim()));
+    let hv = crate::hanviet::for_title(
+        movie.original_title.as_deref(),
+        movie.original_language.as_deref(),
+    );
+    if orig.is_some() || hv.is_some() {
+        let mut parts = Vec::new();
+        if let Some(o) = orig {
+            parts.push(escape_msx(o));
+        }
+        if let Some(h) = hv {
+            parts.push(format!("{{col:{PLEX_GOLD}}}{}{{col}}", escape_msx(&h)));
+        }
+        text.push(format!("{{col:{PLEX_MUTED}}}{}{{col}}", parts.join(" · ")));
+    }
     if !lines.is_empty() {
         text.push(lines.join(" · "));
     }
@@ -504,6 +523,8 @@ mod tests {
         let movie = Movie {
             id: "test".into(),
             title: "Test".into(),
+            original_title: None,
+            original_language: None,
             year: Some(2024),
             runtime_minutes: Some(90),
             overview: Some("Line 1 {ico:bad}\nLine 2".into()),

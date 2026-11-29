@@ -47,6 +47,8 @@ class MockProviders(BaseHTTPRequestHandler):
             q = parse_qs(urlsplit(self.path).query).get("query", [""])[0]
             if "Matrix" in q:
                 results = [{"id": 603, "title": "Matrix", "release_date": "1999-03-31"}]
+            elif "Crouching" in q:
+                results = [{"id": 146, "title": "Crouching Tiger, Hidden Dragon", "release_date": "2000-07-07"}]
             elif "Inception" in q and MockProviders.allow_inception:
                 results = [{"id": 27205, "title": "Inception", "release_date": "2010-07-16"}]
             elif "Arrival" in q and MockProviders.allow_arrival:
@@ -60,6 +62,8 @@ class MockProviders(BaseHTTPRequestHandler):
                     "id": 603,
                     "imdb_id": "tt0133093",
                     "title": "The Matrix",
+                    "original_title": "The Matrix",
+                    "original_language": "en",
                     "overview": "A hacker discovers reality.",
                     "release_date": "1999-03-31",
                     "runtime": 136,
@@ -70,6 +74,23 @@ class MockProviders(BaseHTTPRequestHandler):
                         "crew": [{"job": "Director", "name": "Wachowski"}],
                         "cast": [{"name": "Keanu Reeves"}],
                     },
+                }
+            ).encode()
+        elif self.path.startswith("/tmdb/movie/146"):
+            data = json.dumps(
+                {
+                    "id": 146,
+                    "imdb_id": "tt0190332",
+                    "title": "Crouching Tiger, Hidden Dragon",
+                    "original_title": "卧虎藏龙",
+                    "original_language": "zh",
+                    "overview": "A warrior steals a sword.",
+                    "release_date": "2000-07-07",
+                    "runtime": 120,
+                    "genres": [{"name": "Action"}],
+                    "poster_path": "/cthdPoster.jpg",
+                    "backdrop_path": None,
+                    "credits": {"crew": [{"job": "Director", "name": "Ang Lee"}], "cast": []},
                 }
             ).encode()
         elif self.path.startswith("/tmdb/movie/27205"):
@@ -181,12 +202,14 @@ def post_json(url, body):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "film/Matrix").mkdir(parents=True)
+    (root / "film/Wuxia").mkdir(parents=True)
     (root / "film/Unmatched").mkdir(parents=True)
     (root / "film/Retry").mkdir(parents=True)
     (root / "serie/Lost/Season 01").mkdir(parents=True)
     (root / "photo/Trip").mkdir(parents=True)
     (root / "home").mkdir(parents=True)
     shutil.copy(media / "baseline.mp4", root / "film/Matrix/Matrix (1999).mp4")
+    shutil.copy(media / "baseline.mp4", root / "film/Wuxia/Crouching Tiger Hidden Dragon (2000).mp4")
     shutil.copy(media / "baseline.mp4", root / "film/Unmatched/Inception (2010).mp4")
     shutil.copy(media / "baseline.mp4", root / "film/Retry/Arrival (2016).mp4")
     shutil.copy(media / "baseline.mp4", root / "serie/Lost/Season 01/Lost - S01E01.mp4")
@@ -242,7 +265,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 sh = get_json(base + "/tv/api/shows")["items"]
                 if (
                     any(m["title"] == "The Matrix" for m in boot["recent"])
-                    and len(mv) >= 3
+                    and len(mv) >= 4
                     and len(sh) >= 1
                 ):
                     break
@@ -255,6 +278,11 @@ with tempfile.TemporaryDirectory() as tmp:
         status, headers, html = call(base + "/tv")
         assert status == 200 and headers.get("cache-control") == "no-store"
         assert "Bui’s Media Cave".encode() in html
+        assert b"Pin menu" in html and b"mediacave_rail_pinned" in html
+
+        _, _, settings_html = call(base + "/settings")
+        assert b'id="rail"' in settings_html and b"mediacave_rail_pinned" in settings_html
+        assert b"#080a0f" in settings_html and b"#f5b53d" in settings_html
 
         lg0 = post_json(base + "/settings/api/get_lg_devmode", {})
         assert lg0["enabled"] is False and lg0["has_token"] is False
@@ -279,8 +307,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
         movies = get_json(base + "/tv/api/movies?sort=title")["items"]
         matrix = next(m for m in movies if m["title"] == "The Matrix")
+        cthd = next(m for m in movies if m["title"] == "Crouching Tiger, Hidden Dragon")
         inception = next(m for m in movies if m["title"] == "Inception")
         assert matrix["poster"].startswith(base + "/media/poster/")
+        assert matrix["han_viet_title"] is None
+        assert cthd["original_title"] == "卧虎藏龙"
+        assert cthd["original_language"] == "zh"
+        assert cthd["han_viet_title"] == "Ngọa Hổ Tàng Long"
+        cthd_detail = get_json(f"{base}/tv/api/details/{cthd['id']}")
+        assert cthd_detail["han_viet_title"] == "Ngọa Hổ Tàng Long"
+        assert "Ngọa Hổ Tàng Long" in json.dumps(get_json(f"{base}/msx/details/{cthd['id']}"), ensure_ascii=False)
         assert inception["poster"] is None
 
         # Per-movie Fetch TMDB info button fetches info & poster immediately

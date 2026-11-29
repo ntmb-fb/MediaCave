@@ -259,7 +259,10 @@ pub fn trigger_tmdb_refresh(db: &mut Connection) -> Result<Value> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (key, _): (String, i64) = tmdb_config(&tx)?;
     ensure!(!key.is_empty(), "Save a TMDB API key first.");
-    tx.execute("DELETE FROM tmdb_cache WHERE tmdb_id IS NULL", [])?;
+    tx.execute(
+        "DELETE FROM tmdb_cache WHERE tmdb_id IS NULL OR json_extract(payload, '$.info.original_language') IS NULL",
+        [],
+    )?;
     tx.execute(
         "UPDATE server_connections SET tmdb_revision=tmdb_revision+1 WHERE id=1",
         [],

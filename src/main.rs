@@ -4,6 +4,7 @@ mod cache;
 mod catalog;
 mod connections;
 mod details;
+mod hanviet;
 mod home;
 mod importer;
 mod lg_devmode;

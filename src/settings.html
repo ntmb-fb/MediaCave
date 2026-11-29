@@ -2,14 +2,62 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Library settings · MediaCave</title>
+<title>Library settings · Bui’s Media Cave</title>
 <style>
-:root{color-scheme:dark;font:16px/1.5 "DM Sans",system-ui,sans-serif;color:#eaf0ec;background:#141a18}
-*{box-sizing:border-box}body{margin:0}header,main{max-width:900px;margin:auto;padding:24px}header{border-bottom:1px solid #36453d;font-size:20px;font-weight:700;letter-spacing:-.04em}main{padding-top:34px}
-h1{font-size:clamp(29px,5vw,42px);margin:0 0 20px;letter-spacing:-.045em}h2{font-size:22px;margin:0}p{margin:8px 0 16px;color:#b7c5be}label{font-weight:600}
-button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 12px;color:inherit;background:#18211d;border:1px solid #53645a;border-radius:6px;max-width:100%}button{padding:8px 12px;color:#dce7df;background:#26332c;border:1px solid #54665b;border-radius:6px;cursor:pointer}button:disabled{opacity:.5;cursor:default}button.primary{background:#aae7b9;color:#14271b;border-color:#aae7b9;font-weight:650}a{color:#b6edc4}article{padding:clamp(16px,4vw,32px);background:#1b2420;border:1px solid #3b4a41;border-radius:10px}.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0}.between{justify-content:space-between}small,output{color:#c3cec7}.rows{border-top:1px solid #445047}.row{display:flex;align-items:center;gap:12px;border-bottom:1px solid #35443b;min-height:46px}.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 3px;overflow-wrap:anywhere}.row input{height:19px;width:19px;accent-color:#a6eeb9}.muted{color:#aab6ae}#status{min-height:24px;margin:10px 0}#path{overflow-wrap:anywhere}details{margin-top:24px}footer{margin:24px 0}summary{cursor:pointer}
+:root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(11,15,23,.92);--border:rgba(255,255,255,.09);--text:#f3f5f8;--muted:#9ba7bb;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:84px;--ease:cubic-bezier(.22,1,.36,1);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
+.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:var(--glass);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .24s var(--ease),box-shadow .24s var(--ease);overflow:hidden}
+.rail.expanded{width:244px;box-shadow:18px 0 48px rgba(0,0,0,.68)}
+.rail.pinned{width:244px;box-shadow:none}
+.brand{display:flex;align-items:center;gap:14px;padding:10px 12px 20px;white-space:nowrap}
+.brand-mark{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--gold),var(--gold-deep));display:flex;align-items:center;justify-content:center;color:#111;font-weight:900;font-size:18px;flex-shrink:0;box-shadow:0 6px 22px rgba(245,181,61,.35)}
+.brand-name{font-size:17px;font-weight:800;letter-spacing:-.03em;opacity:0;transition:opacity .2s var(--ease)}
+.rail.expanded .brand-name{opacity:1}
+.nav-item{display:flex;align-items:center;gap:16px;padding:13px 16px;border-radius:12px;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left;transition:background .18s var(--ease),color .18s var(--ease),transform .18s var(--ease)}
+.nav-item svg{width:24px;height:24px;flex-shrink:0}
+.nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .18s var(--ease)}
+.rail.expanded .nav-label{opacity:1}
+.nav-item.active{color:var(--text);background:rgba(255,255,255,.08)}
+.nav-item.pin-active{color:var(--gold)}
+.nav-item:hover,.nav-item:focus-visible{color:#111;background:var(--gold);transform:translateX(2px);outline:none}
+.nav-spacer{flex:1}
+.settings-shell{margin-left:var(--rail-w);transition:margin-left .24s var(--ease)}
+body.rail-pinned .settings-shell{margin-left:244px}
+header,main{max-width:900px;margin:auto;padding:24px}
+header{border-bottom:1px solid var(--border);font-size:20px;font-weight:750;letter-spacing:-.03em;display:flex;align-items:center;justify-content:space-between}
+main{padding-top:34px}
+h1{font-size:clamp(29px,5vw,42px);margin:0 0 20px;letter-spacing:-.04em}
+h2{font-size:22px;margin:0}
+p{margin:8px 0 16px;color:var(--muted)}
+label{font-weight:600}
+button,input,select{font:inherit}
+input:not([type=checkbox]),select{padding:10px 14px;color:var(--text);background:var(--surface-2);border:1px solid rgba(255,255,255,.16);border-radius:8px;max-width:100%}
+input:not([type=checkbox]):focus,select:focus{border-color:var(--gold);outline:none}
+button{padding:9px 14px;color:var(--text);background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:9px;cursor:pointer;font-weight:600;transition:background .16s var(--ease),border-color .16s var(--ease),transform .16s var(--ease)}
+button:hover:not(:disabled){border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.14)}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:linear-gradient(135deg,var(--gold),var(--gold-deep));color:#111;border-color:transparent;font-weight:750}
+button.primary:hover:not(:disabled){background:linear-gradient(135deg,#ffd068,var(--gold))}
+a{color:var(--gold)}
+article{padding:clamp(16px,4vw,32px);background:rgba(16,20,29,.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--border);border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0}
+.between{justify-content:space-between}
+small,output{color:var(--muted)}
+.rows{border-top:1px solid var(--border)}
+.row{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--border);min-height:46px}
+.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 3px;overflow-wrap:anywhere}
+.row input{height:19px;width:19px;accent-color:var(--gold)}
+.muted{color:var(--muted)}
+#status{min-height:24px;margin:10px 0}
+#path{overflow-wrap:anywhere}
+details{margin-top:24px}
+footer{margin:24px 0}
+summary{cursor:pointer}
 </style>
-<header>MediaCave</header>
+<nav id="rail" class="rail" aria-label="Primary"></nav>
+<div class="settings-shell">
+<header><span>Bui’s Media Cave</span><small>Settings</small></header>
 <main>
 <h1>Library settings</h1>
 <article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
@@ -63,7 +111,7 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <article style="margin-top: 16px">
 <form id="lgDevMode"><h2>LG Developer Mode Auto-Renew</h2>
 <p>Keep your sideloaded webOS launcher active automatically without touching the TV.</p>
-<div class="bar"><input id="lgDevEnabled" type="checkbox" style="height:19px;width:19px;accent-color:#a6eeb9" disabled><label for="lgDevEnabled">Automatically renew LG Developer Mode every 24 hours</label></div>
+<div class="bar"><input id="lgDevEnabled" type="checkbox" style="height:19px;width:19px;accent-color:var(--gold)" disabled><label for="lgDevEnabled">Automatically renew LG Developer Mode every 24 hours</label></div>
 <label for="lgDevToken">LG Dev Mode session token</label><div class="bar"><input id="lgDevToken" type="password" maxlength="1024" autocomplete="off"></div>
 <small>Find it in webOS Dev Manager or by reading <code>/var/luna/preferences/devmode_enabled</code> on the TV.</small>
 <div class="bar"><button id="saveLgDev" class="primary" disabled>Save LG Dev Mode</button><button id="renewLgNow" type="button" hidden>Renew now</button><small id="lgDevStatus" role="status"></small></div>
@@ -86,9 +134,72 @@ button,input,select{font:inherit}input:not([type=checkbox]),select{padding:9px 1
 <footer><details><summary>Set up folders with AI</summary>
 <form id="mcpAccess"><p>A token gives your MCP client access to folder settings.</p><label for="mcpToken">MCP token</label><div class="bar"><input id="mcpToken" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required><button id="saveMcp" disabled>Save MCP token</button><button id="disableMcp" type="button" hidden>Disable MCP access</button></div><small id="mcpStatus" role="status"></small></form><p>Connect Claude Desktop or AGY to <code>/mcp/settings</code> with your MCP token. For a local stdio connection, download the Node.js bridge and configure its URL and token in your client.</p><a href="/settings/mcp-client.mjs" download>Download MCP bridge</a></details></footer>
 </main>
+</div>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
+const RAIL_ICONS={
+ home:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
+ movies:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>',
+ shows:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
+ photos:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>',
+ videos:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
+ ask:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V21c0 .55.45 1 1 1s1-.45 1-1v-3.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>',
+ pin:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>',
+ settings:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>'
+};
+let railHovered=false;
+let railPinned=(()=>{try{return localStorage.getItem('mediacave_rail_pinned')==='1';}catch{return false;}})();
+if(railPinned)document.body.classList.add('rail-pinned');
+function updateRailState(){
+ el('rail').classList.toggle('expanded',railPinned||railHovered);
+ el('rail').classList.toggle('pinned',railPinned);
+}
+function renderSettingsRail(sections={}){
+ const items=[
+  {id:'home',label:'Home',href:'/tv',icon:RAIL_ICONS.home},
+  {id:'movies',label:'Movies',href:'/tv#movies',icon:RAIL_ICONS.movies}
+ ];
+ if(sections.shows)items.push({id:'shows',label:'TV Shows',href:'/tv#shows',icon:RAIL_ICONS.shows});
+ if(sections.photos)items.push({id:'photos',label:'Photos',href:'/tv#photos',icon:RAIL_ICONS.photos});
+ if(sections.home_videos)items.push({id:'videos',label:'Home Videos',href:'/tv#videos',icon:RAIL_ICONS.videos});
+ items.push({id:'ask',label:'Ask AI',href:'/tv#ask',icon:RAIL_ICONS.ask});
+ const nav=el('rail');
+ nav.replaceChildren();
+ const brand=document.createElement('div');brand.className='brand';
+ brand.innerHTML='<div class="brand-mark">B</div><div class="brand-name">Bui’s Media Cave</div>';
+ nav.append(brand);
+ const addItem=cfg=>{
+  const btn=document.createElement('button');btn.type='button';
+  btn.className='nav-item'+(cfg.active?' active':'')+(cfg.pinActive?' pin-active':'');
+  btn.innerHTML=cfg.icon+'<span class="nav-label"></span>';
+  btn.querySelector('.nav-label').textContent=cfg.label;
+  btn.onclick=cfg.onClick;
+  nav.append(btn);
+  return btn;
+ };
+ for(const it of items)addItem({icon:it.icon,label:it.label,onClick:()=>{location.href=it.href;}});
+ const spacer=document.createElement('div');spacer.className='nav-spacer';nav.append(spacer);
+ const pinBtn=addItem({
+  icon:RAIL_ICONS.pin,
+  label:railPinned?'Unpin menu':'Pin menu',
+  pinActive:railPinned,
+  onClick:()=>{
+   railPinned=!railPinned;
+   try{localStorage.setItem('mediacave_rail_pinned',railPinned?'1':'0');}catch{}
+   document.body.classList.toggle('rail-pinned',railPinned);
+   pinBtn.classList.toggle('pin-active',railPinned);
+   pinBtn.querySelector('.nav-label').textContent=railPinned?'Unpin menu':'Pin menu';
+   updateRailState();
+  }
+ });
+ addItem({icon:RAIL_ICONS.settings,label:'Settings',active:true,onClick:()=>{}});
+ updateRailState();
+}
+el('rail').addEventListener('mouseenter',()=>{railHovered=true;updateRailState();});
+el('rail').addEventListener('mouseleave',()=>{railHovered=false;updateRailState();});
+renderSettingsRail({});
+fetch('/tv/api/bootstrap').then(r=>r.ok?r.json():null).then(b=>{if(b&&b.sections)renderSettingsRail(b.sections);}).catch(()=>{});
 let connections,source,path='',draft,generation=0,timer,saving=false;
 const drafts=new Map();
 const same=(a,b)=>a.regex===b.regex && a.select_all===b.select_all && Object.keys(a.rules).length===Object.keys(b.rules).length && Object.keys(a.rules).every(k=>a.rules[k]===b.rules[k]);

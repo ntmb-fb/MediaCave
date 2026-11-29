@@ -277,6 +277,20 @@ fn search_movie(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<
     if let Some(title) = detail["title"].as_str().filter(|s| !s.is_empty()) {
         info["title"] = json!(title);
     }
+    if let Some(original_title) = detail["original_title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        info["original_title"] = json!(original_title);
+    }
+    if let Some(original_language) = detail["original_language"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        info["original_language"] = json!(original_language);
+    }
     if let Some(overview) = detail["overview"].as_str().filter(|s| !s.is_empty()) {
         info["overview"] = json!(overview);
     }
@@ -401,6 +415,20 @@ fn search_show(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<T
     let mut info = json!({});
     if let Some(name) = best["name"].as_str().filter(|s| !s.is_empty()) {
         info["title"] = json!(name);
+    }
+    if let Some(original_name) = best["original_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        info["original_title"] = json!(original_name);
+    }
+    if let Some(original_language) = best["original_language"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        info["original_language"] = json!(original_language);
     }
     if let Some(overview) = best["overview"].as_str().filter(|s| !s.is_empty()) {
         info["overview"] = json!(overview);
