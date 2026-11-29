@@ -283,6 +283,13 @@ with tempfile.TemporaryDirectory() as tmp:
         _, _, settings_html = call(base + "/settings")
         assert b'id="rail"' in settings_html and b"mediacave_rail_pinned" in settings_html
         assert b"#080a0f" in settings_html and b"#f5b53d" in settings_html
+        assert b"inset:" not in html and b"inset:" not in settings_html
+        assert b"aspect-ratio:" not in html and b"aspect-ratio:" not in settings_html
+        assert b"backdrop-filter:" not in html and b"backdrop-filter:" not in settings_html
+        assert b"clamp(" not in html and b"clamp(" not in settings_html
+        assert b"replaceChildren(" not in settings_html and b"?." not in settings_html and b"Object.fromEntries" not in settings_html
+        assert b"handleNativeBack" in settings_html
+        assert b".card:hover" not in html
         assert call(base + "/tv/logo.png")[2].startswith(b"\x89PNG")
         assert call(base + "/tv/logo-mark.png")[2].startswith(b"\x89PNG")
 

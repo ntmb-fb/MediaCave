@@ -5,62 +5,96 @@
 <link rel="icon" type="image/png" href="/tv/logo-mark.png">
 <title>Library settings · Bui’s Media Cave</title>
 <style>
-:root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(11,15,23,.92);--border:rgba(255,255,255,.09);--text:#f3f5f8;--muted:#9ba7bb;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:84px;--ease:cubic-bezier(.22,1,.36,1);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+:root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(10,14,22,.96);--border:rgba(255,255,255,.1);--text:#f3f5f8;--muted:#a6b2c6;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:84px;font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
-.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:var(--glass);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .24s var(--ease),box-shadow .24s var(--ease);overflow:hidden}
-.rail.expanded{width:244px;box-shadow:18px 0 48px rgba(0,0,0,.68)}
+.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .2s ease-out;overflow:hidden}
+.rail.expanded{width:244px;box-shadow:18px 0 44px rgba(0,0,0,.72)}
 .rail.pinned{width:244px;box-shadow:none}
 .brand{position:relative;display:flex;align-items:center;height:48px;margin-bottom:14px;padding:0 10px;white-space:nowrap}
-.brand-logo-mark{width:40px;height:40px;object-fit:contain;flex-shrink:0;transition:opacity .18s var(--ease)}
-.brand-logo-full{position:absolute;left:12px;height:38px;width:auto;max-width:196px;object-fit:contain;opacity:0;pointer-events:none;transition:opacity .2s var(--ease)}
+.brand-logo-mark{width:40px;height:40px;object-fit:contain;flex-shrink:0;transition:opacity .16s ease}
+.brand-logo-full{position:absolute;left:12px;height:38px;width:auto;max-width:196px;object-fit:contain;opacity:0;pointer-events:none;transition:opacity .18s ease}
 .rail.expanded .brand-logo-mark{opacity:0}
 .rail.expanded .brand-logo-full{opacity:1}
 .header-logo{height:38px;width:auto;display:block;object-fit:contain}
-.nav-item{display:flex;align-items:center;gap:16px;padding:13px 16px;border-radius:12px;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left;transition:background .18s var(--ease),color .18s var(--ease),transform .18s var(--ease)}
-.nav-item svg{width:24px;height:24px;flex-shrink:0}
-.nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .18s var(--ease)}
+.header-left{display:flex;align-items:center}
+.header-left small{margin-left:14px;font-size:15px}
+.nav-item{display:flex;align-items:center;padding:13px 16px;margin-bottom:8px;border-radius:12px;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left;transition:background .14s ease,color .14s ease,transform .14s ease}
+.nav-item svg{width:24px;height:24px;flex-shrink:0;margin-right:16px}
+.nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .16s ease}
 .rail.expanded .nav-label{opacity:1}
-.nav-item.active{color:var(--text);background:rgba(255,255,255,.08)}
+.nav-item.active{color:var(--text);background:rgba(255,255,255,.09)}
 .nav-item.pin-active{color:var(--gold)}
-.nav-item:hover,.nav-item:focus-visible{color:#111;background:var(--gold);transform:translateX(2px);outline:none}
+.nav-item:focus{color:#111;background:var(--gold);transform:translateX(2px);outline:none}
 .nav-spacer{flex:1}
-.settings-shell{margin-left:var(--rail-w);transition:margin-left .24s var(--ease)}
+.settings-shell{margin-left:var(--rail-w);transition:margin-left .2s ease-out}
 body.rail-pinned .settings-shell{margin-left:244px}
-header,main{max-width:900px;margin:auto;padding:24px}
+header,main{max-width:920px;margin:auto;padding:24px}
 header{border-bottom:1px solid var(--border);font-size:20px;font-weight:750;letter-spacing:-.03em;display:flex;align-items:center;justify-content:space-between}
 main{padding-top:34px}
-h1{font-size:clamp(29px,5vw,42px);margin:0 0 20px;letter-spacing:-.04em}
+h1{font-size:36px;margin:0 0 20px;letter-spacing:-.04em}
 h2{font-size:22px;margin:0}
 p{margin:8px 0 16px;color:var(--muted)}
 label{font-weight:600}
 button,input,select{font:inherit}
-input:not([type=checkbox]),select{padding:10px 14px;color:var(--text);background:var(--surface-2);border:1px solid rgba(255,255,255,.16);border-radius:8px;max-width:100%}
-input:not([type=checkbox]):focus,select:focus{border-color:var(--gold);outline:none}
-button{padding:9px 14px;color:var(--text);background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);border-radius:9px;cursor:pointer;font-weight:600;transition:background .16s var(--ease),border-color .16s var(--ease),transform .16s var(--ease)}
+input:not([type=checkbox]),select{padding:10px 14px;color:var(--text);background:var(--surface-2);border:2px solid rgba(255,255,255,.16);border-radius:8px;max-width:100%}
+input:not([type=checkbox]):focus,select:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.35);outline:none}
+input[type=checkbox]:focus{outline:3px solid var(--gold);outline-offset:2px}
+button{padding:9px 15px;color:var(--text);background:rgba(255,255,255,.09);border:2px solid rgba(255,255,255,.14);border-radius:9px;cursor:pointer;font-weight:600;transition:background .14s ease,border-color .14s ease}
 button:hover:not(:disabled){border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.14)}
+button:focus:not(:disabled){border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.45);outline:none}
 button:disabled{opacity:.5;cursor:default}
 button.primary{background:linear-gradient(135deg,var(--gold),var(--gold-deep));color:#111;border-color:transparent;font-weight:750}
 button.primary:hover:not(:disabled){background:linear-gradient(135deg,#ffd068,var(--gold))}
+button.primary:focus:not(:disabled){border-color:#fff;box-shadow:0 0 0 3px var(--gold)}
 a{color:var(--gold)}
-article{padding:clamp(16px,4vw,32px);background:rgba(16,20,29,.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--border);border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
-.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0}
+a:focus{outline:3px solid var(--gold);outline-offset:2px}
+article{padding:26px;background:rgba(16,20,29,.94);border:1px solid var(--border);border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+.bar{display:flex;align-items:center;flex-wrap:wrap;margin:14px 0}
+.bar>*{margin-right:10px;margin-top:4px;margin-bottom:4px}
 .between{justify-content:space-between}
 small,output{color:var(--muted)}
 .rows{border-top:1px solid var(--border)}
-.row{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--border);min-height:46px}
-.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 3px;overflow-wrap:anywhere}
-.row input{height:19px;width:19px;accent-color:var(--gold)}
+.row{display:flex;align-items:center;border-bottom:1px solid var(--border);min-height:46px}
+.row input{height:19px;width:19px;margin-right:12px;accent-color:var(--gold)}
+.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 6px;overflow-wrap:anywhere}
 .muted{color:var(--muted)}
 #status{min-height:24px;margin:10px 0}
 #path{overflow-wrap:anywhere}
 details{margin-top:24px}
 footer{margin:24px 0}
 summary{cursor:pointer}
+
+@media(min-width:1200px){
+  :root{--rail-w:96px;font-size:20px}
+  body{font-size:20px}
+  .rail.expanded,.rail.pinned{width:290px}
+  body.rail-pinned .settings-shell{margin-left:290px}
+  .brand{height:54px;padding:0 12px}
+  .brand-logo-mark{width:46px;height:46px}
+  .brand-logo-full{height:44px;max-width:240px}
+  .header-logo{height:46px}
+  .header-left small{font-size:19px}
+  .nav-item{padding:14px 18px}
+  .nav-item svg{width:30px;height:30px;margin-right:18px}
+  .nav-label{font-size:21px}
+  header,main{max-width:1100px;padding:28px 36px}
+  h1{font-size:44px}
+  h2{font-size:28px}
+  article{padding:32px}
+  input:not([type=checkbox]),select{padding:12px 16px;font-size:19px}
+  button{padding:12px 20px;font-size:19px}
+  .row{min-height:54px}
+  .row input{height:24px;width:24px}
+}
+@media(max-width:600px){
+  h1{font-size:29px}
+  article{padding:18px}
+}
 </style>
 <nav id="rail" class="rail" aria-label="Primary"></nav>
 <div class="settings-shell">
-<header><img class="header-logo" src="/tv/logo.png" alt="Bui’s Media Cave"><small>Settings</small></header>
+<header><div class="header-left"><img class="header-logo" src="/tv/logo.png" alt="Bui’s Media Cave"><small>Settings</small></div><button type="button" id="backToTv">← Back to TV</button></header>
 <main>
 <h1>Library settings</h1>
 <article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
@@ -139,325 +173,594 @@ summary{cursor:pointer}
 </main>
 </div>
 <script>
-'use strict';
-const el=id=>document.getElementById(id);
-const RAIL_ICONS={
- home:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
- movies:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>',
- shows:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
- photos:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>',
- videos:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
- ask:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V21c0 .55.45 1 1 1s1-.45 1-1v-3.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>',
- pin:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>',
- settings:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>'
-};
-let railHovered=false;
-let railPinned=(()=>{try{return localStorage.getItem('mediacave_rail_pinned')==='1';}catch{return false;}})();
-if(railPinned)document.body.classList.add('rail-pinned');
-function updateRailState(){
- el('rail').classList.toggle('expanded',railPinned||railHovered);
- el('rail').classList.toggle('pinned',railPinned);
-}
-function renderSettingsRail(sections={}){
- const items=[
-  {id:'home',label:'Home',href:'/tv',icon:RAIL_ICONS.home},
-  {id:'movies',label:'Movies',href:'/tv#movies',icon:RAIL_ICONS.movies}
- ];
- if(sections.shows)items.push({id:'shows',label:'TV Shows',href:'/tv#shows',icon:RAIL_ICONS.shows});
- if(sections.photos)items.push({id:'photos',label:'Photos',href:'/tv#photos',icon:RAIL_ICONS.photos});
- if(sections.home_videos)items.push({id:'videos',label:'Home Videos',href:'/tv#videos',icon:RAIL_ICONS.videos});
- items.push({id:'ask',label:'Ask AI',href:'/tv#ask',icon:RAIL_ICONS.ask});
- const nav=el('rail');
- nav.replaceChildren();
- const brand=document.createElement('div');brand.className='brand';
- brand.innerHTML='<img class="brand-logo-mark" src="/tv/logo-mark.png" alt="Bui’s Media Cave"><img class="brand-logo-full" src="/tv/logo.png" alt="Bui’s Media Cave">';
- nav.append(brand);
- const addItem=cfg=>{
-  const btn=document.createElement('button');btn.type='button';
-  btn.className='nav-item'+(cfg.active?' active':'')+(cfg.pinActive?' pin-active':'');
-  btn.innerHTML=cfg.icon+'<span class="nav-label"></span>';
-  btn.querySelector('.nav-label').textContent=cfg.label;
-  btn.onclick=cfg.onClick;
-  nav.append(btn);
-  return btn;
- };
- for(const it of items)addItem({icon:it.icon,label:it.label,onClick:()=>{location.href=it.href;}});
- const spacer=document.createElement('div');spacer.className='nav-spacer';nav.append(spacer);
- const pinBtn=addItem({
-  icon:RAIL_ICONS.pin,
-  label:railPinned?'Unpin menu':'Pin menu',
-  pinActive:railPinned,
-  onClick:()=>{
-   railPinned=!railPinned;
-   try{localStorage.setItem('mediacave_rail_pinned',railPinned?'1':'0');}catch{}
-   document.body.classList.toggle('rail-pinned',railPinned);
-   pinBtn.classList.toggle('pin-active',railPinned);
-   pinBtn.querySelector('.nav-label').textContent=railPinned?'Unpin menu':'Pin menu';
-   updateRailState();
+(function () {
+  "use strict";
+
+  function el(id) { return document.getElementById(id); }
+
+  function clearEl(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
   }
- });
- addItem({icon:RAIL_ICONS.settings,label:'Settings',active:true,onClick:()=>{}});
- updateRailState();
-}
-el('rail').addEventListener('mouseenter',()=>{railHovered=true;updateRailState();});
-el('rail').addEventListener('mouseleave',()=>{railHovered=false;updateRailState();});
-renderSettingsRail({});
-fetch('/tv/api/bootstrap').then(r=>r.ok?r.json():null).then(b=>{if(b&&b.sections)renderSettingsRail(b.sections);}).catch(()=>{});
-let connections,source,path='',draft,generation=0,timer,saving=false;
-const drafts=new Map();
-const same=(a,b)=>a.regex===b.regex && a.select_all===b.select_all && Object.keys(a.rules).length===Object.keys(b.rules).length && Object.keys(a.rules).every(k=>a.rules[k]===b.rules[k]);
-async function call(method,args={}){
- const r=await fetch('/settings/api/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});
- if(r.status===403)throw Error('Open settings at the server’s configured base URL.');
- const data=await r.json(); if(!r.ok)throw Error(data.error||'Request failed.');return data;
-}
-function message(error){el('status').textContent=error.message;}
-function buttons(){
- const changed=!same(source.policy,draft);
- el('changes').textContent=changed?'Unsaved changes':'Saved selection';
- el('save').disabled=saving||!changed;el('up').disabled=!path;
-}
-async function render(){
- const turn=++generation;buttons();
- el('path').textContent=path||'Source root';el('folders').replaceChildren();
- try{
- const data=await call('browse_library_folders',{source:source.source,path,policy:draft});
- if(turn!==generation)return;
- if(!data.folders.length)el('folders').textContent='No subfolders.';
- for(const folder of data.folders){
-   const row=document.createElement('div');row.className='row';
-   const box=document.createElement('input');box.type='checkbox';box.checked=folder.selected;box.indeterminate=folder.mixed;box.setAttribute('aria-label','Include '+folder.path);
-   box.onchange=()=>{
-      for(const rule of Object.keys(draft.rules))if(rule.startsWith(folder.path+'/'))delete draft.rules[rule];
-      if(box.checked!==folder.inherited)draft.rules[folder.path]=box.checked;else delete draft.rules[folder.path];render();
-   };
-   const open=document.createElement('button');open.textContent=folder.name+' ›';open.onclick=()=>{path=folder.path;render();};
-   row.append(box,open);if(!folder.matches){const note=document.createElement('small');note.textContent='Filtered by regex';row.append(note);}el('folders').append(row);
- }
- }catch(error){if(turn===generation)message(error);}
-}
-function changeSource(){
- source=el('sources').selectedOptions[0].item;path='';
- if(!drafts.has(source.source))drafts.set(source.source,{revision:source.revision,policy:JSON.parse(JSON.stringify(source.policy))});
- draft=drafts.get(source.source).policy;el('regex').value=draft.regex;el('mount').textContent=source.mount;el('status').textContent='';render();
-}
-async function load(){
- const previous=source?.source;
- const {sources}=await call('get_library_settings');
- el('emptySources').hidden=!!sources.length;el('panel').hidden=!sources.length;if(!sources.length)return;
- el('sources').replaceChildren();
- for(const item of sources){const option=new Option(item.label,item.source);option.item=item;el('sources').add(option);}
- if(previous&&sources.some(s=>s.source===previous))el('sources').value=previous;
- changeSource();
-}
-const gridDisplay=el('gridDisplay');
-const gridSelects=[...gridDisplay.querySelectorAll('select')];
-function setGridControls(disabled){
- for(const select of gridSelects)select.disabled=disabled;
- el('saveGridDisplay').disabled=disabled;
-}
-function showGridDisplay(data){
- for(const select of gridSelects)select.value=String(data[select.name]);
-}
-gridDisplay.onsubmit=async e=>{
- e.preventDefault();
- const status=el('gridDisplayStatus');
- const values=Object.fromEntries(gridSelects.map(select=>[select.name,Number(select.value)]));
- setGridControls(true);
- try{
-  showGridDisplay(await call('save_grid_display',values));
-  status.textContent='Saved. Reopen a media section to apply the layout.';
- }catch(error){status.textContent=error.message;}
- finally{setGridControls(false);}
-};
-call('get_grid_display').then(data=>{showGridDisplay(data);setGridControls(false);})
- .catch(error=>{el('gridDisplayStatus').textContent=error.message;});
-let aiSettings;
-function showAiSettings(data){
- aiSettings=data;
- el('aiProvider').value=data.provider;
- el('aiFields').hidden=!data.provider;
- el('aiModel').value=data.model;
- el('aiKey').value='';
- el('aiKey').placeholder=data.has_key?'Saved key':'Enter the provider API key';
- el('aiProvider').disabled=false;
- el('saveAi').disabled=false;
-}
-el('aiProvider').onchange=()=>{
- const original=el('aiProvider').value===aiSettings.provider;
- el('aiFields').hidden=!el('aiProvider').value;
- el('aiModel').value=original?aiSettings.model:'';
- el('aiKey').value='';
- el('aiKey').placeholder=original&&aiSettings.has_key?'Saved key':'Enter the provider API key';
-};
-el('aiSettings').onsubmit=async event=>{
- event.preventDefault();
- el('aiStatus').textContent='';
- el('saveAi').disabled=true;
- el('aiProvider').disabled=true;
- try{
-  const data=await call('save_ai_connection',{provider:el('aiProvider').value||null,
-    model:el('aiModel').value,api_key:el('aiKey').value||null,revision:aiSettings.revision});
-  showAiSettings(data);
-  el('aiStatus').textContent=data.has_key?'Saved. Open Ask MediaCave on your TV.':'Saved. Ask MediaCave uses local search.';
- }catch(error){el('aiStatus').textContent=error.message;}
- finally{el('saveAi').disabled=false;el('aiProvider').disabled=false;}
-};
-call('get_ai_connection').then(showAiSettings).catch(error=>{el('aiStatus').textContent=error.message;});
-let perfSettings;
-function setPerfControls(disabled){
- el('scanInterval').disabled=disabled;
- el('previewWorkers').disabled=disabled;
- el('savePerformance').disabled=disabled;
-}
-function showPerformance(data){
- perfSettings=data;
- el('scanInterval').value=String(data.scan_interval_minutes);
- el('previewWorkers').value=String(data.preview_workers);
- setPerfControls(false);
-}
-el('performance').onsubmit=async event=>{
- event.preventDefault();
- const status=el('performanceStatus');
- status.textContent='';
- setPerfControls(true);
- try{
-  const data=await call('save_performance_settings',{
-   scan_interval_minutes:Number(el('scanInterval').value),
-   preview_workers:Number(el('previewWorkers').value),
-   revision:perfSettings.revision
+
+  function hasProp(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  var RAIL_ICONS = {
+    home: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
+    movies: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>',
+    shows: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
+    photos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>',
+    videos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
+    ask: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V21c0 .55.45 1 1 1s1-.45 1-1v-3.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>'
+  };
+
+  var railHovered = false;
+  var railPinned = false;
+  try { railPinned = localStorage.getItem("mediacave_rail_pinned") === "1"; } catch (e) {}
+  if (railPinned) document.body.classList.add("rail-pinned");
+
+  function updateRailState() {
+    el("rail").classList.toggle("expanded", railPinned || railHovered);
+    el("rail").classList.toggle("pinned", railPinned);
+  }
+
+  function renderSettingsRail(sections) {
+    sections = sections || {};
+    var items = [
+      { id: "home", label: "Home", href: "/tv", icon: RAIL_ICONS.home },
+      { id: "movies", label: "Movies", href: "/tv#movies", icon: RAIL_ICONS.movies }
+    ];
+    if (sections.shows) items.push({ id: "shows", label: "TV Shows", href: "/tv#shows", icon: RAIL_ICONS.shows });
+    if (sections.photos) items.push({ id: "photos", label: "Photos", href: "/tv#photos", icon: RAIL_ICONS.photos });
+    if (sections.home_videos) items.push({ id: "videos", label: "Home Videos", href: "/tv#videos", icon: RAIL_ICONS.videos });
+    items.push({ id: "ask", label: "Ask AI", href: "/tv#ask", icon: RAIL_ICONS.ask });
+
+    var nav = el("rail");
+    clearEl(nav);
+    var brand = document.createElement("div");
+    brand.className = "brand";
+    brand.innerHTML = '<img class="brand-logo-mark" src="/tv/logo-mark.png" alt="Bui’s Media Cave"><img class="brand-logo-full" src="/tv/logo.png" alt="Bui’s Media Cave">';
+    nav.appendChild(brand);
+
+    function addItem(cfg) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nav-item" + (cfg.active ? " active" : "") + (cfg.pinActive ? " pin-active" : "");
+      btn.innerHTML = cfg.icon + '<span class="nav-label"></span>';
+      btn.querySelector(".nav-label").textContent = cfg.label;
+      btn.onclick = cfg.onClick;
+      nav.appendChild(btn);
+      return btn;
+    }
+
+    for (var i = 0; i < items.length; i++) {
+      (function (it) {
+        addItem({ icon: it.icon, label: it.label, onClick: function () { location.href = it.href; } });
+      }(items[i]));
+    }
+    var spacer = document.createElement("div");
+    spacer.className = "nav-spacer";
+    nav.appendChild(spacer);
+
+    var pinBtn = addItem({
+      icon: RAIL_ICONS.pin,
+      label: railPinned ? "Unpin menu" : "Pin menu",
+      pinActive: railPinned,
+      onClick: function () {
+        railPinned = !railPinned;
+        try { localStorage.setItem("mediacave_rail_pinned", railPinned ? "1" : "0"); } catch (e) {}
+        document.body.classList.toggle("rail-pinned", railPinned);
+        pinBtn.classList.toggle("pin-active", railPinned);
+        pinBtn.querySelector(".nav-label").textContent = railPinned ? "Unpin menu" : "Pin menu";
+        updateRailState();
+      }
+    });
+    addItem({ icon: RAIL_ICONS.settings, label: "Settings", active: true, onClick: function () {} });
+    updateRailState();
+  }
+
+  el("rail").addEventListener("mouseenter", function () { railHovered = true; updateRailState(); });
+  el("rail").addEventListener("mouseleave", function () { railHovered = false; updateRailState(); });
+  el("backToTv").onclick = function () { location.href = "/tv"; };
+  renderSettingsRail({});
+  fetch("/tv/api/bootstrap").then(function (r) { return r.ok ? r.json() : null; }).then(function (b) {
+    if (b && b.sections) renderSettingsRail(b.sections);
+  }).catch(function () {});
+
+  window.handleNativeBack = function () {
+    location.href = "/tv";
+    return true;
+  };
+
+  document.addEventListener("keydown", function (e) {
+    var ae = document.activeElement;
+    var tag = ae && ae.tagName;
+    if (e.key === "Escape" || e.keyCode === 461 || e.keyCode === 10009 ||
+        ((e.key === "Backspace" || e.keyCode === 8) && tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA")) {
+      e.preventDefault();
+      location.href = "/tv";
+    }
   });
-  showPerformance(data);
-  status.textContent='Saved. Applied to background workers.';
- }catch(error){status.textContent=error.message;setPerfControls(false);}
-};
-call('get_performance_settings').then(showPerformance).catch(error=>{el('performanceStatus').textContent=error.message;});
-let lgDev;
-function showLgDev(data){
- lgDev=data;
- el('lgDevEnabled').checked=!!data.enabled;
- el('lgDevEnabled').disabled=false;
- el('lgDevToken').value='';
- el('lgDevToken').placeholder=data.has_token?'Saved token':'Paste session token from webOS Dev Manager';
- el('saveLgDev').disabled=false;
- el('renewLgNow').hidden=!data.has_token;
- el('renewLgNow').disabled=false;
- const parts=[data.enabled?'Enabled':'Disabled'];
- if(data.last_renewed_at){parts.push('Last renewed '+new Date(data.last_renewed_at*1000).toLocaleString());}
- if(data.last_status){parts.push(data.last_status);}
- el('lgDevStatus').textContent=parts.join(' · ');
-}
-el('lgDevMode').onsubmit=async event=>{
- event.preventDefault();
- el('saveLgDev').disabled=true;el('renewLgNow').disabled=true;
- try{
-  const data=await call('save_lg_devmode',{
-   enabled:el('lgDevEnabled').checked,
-   session_token:el('lgDevToken').value||null,
-   revision:lgDev.revision
+
+  var connections, source, path = "", draft, generation = 0, timer, saving = false;
+  var drafts = {};
+
+  function same(a, b) {
+    if (a.regex !== b.regex || a.select_all !== b.select_all) return false;
+    var aKeys = Object.keys(a.rules);
+    var bKeys = Object.keys(b.rules);
+    if (aKeys.length !== bKeys.length) return false;
+    for (var i = 0; i < aKeys.length; i++) {
+      var k = aKeys[i];
+      if (a.rules[k] !== b.rules[k]) return false;
+    }
+    return true;
+  }
+
+  function call(method, args) {
+    return fetch("/settings/api/" + method, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(args || {})
+    }).then(function (r) {
+      if (r.status === 403) throw new Error("Open settings at the server’s configured base URL.");
+      return r.json().then(function (data) {
+        if (!r.ok) throw new Error((data && data.error) || "Request failed.");
+        return data;
+      });
+    });
+  }
+
+  function message(error) { el("status").textContent = error.message; }
+
+  function buttons() {
+    if (!source || !draft) return;
+    var changed = !same(source.policy, draft);
+    el("changes").textContent = changed ? "Unsaved changes" : "Saved selection";
+    el("save").disabled = saving || !changed;
+    el("up").disabled = !path;
+  }
+
+  function render() {
+    var turn = ++generation;
+    buttons();
+    el("path").textContent = path || "Source root";
+    clearEl(el("folders"));
+    call("browse_library_folders", { source: source.source, path: path, policy: draft }).then(function (data) {
+      if (turn !== generation) return;
+      if (!data.folders.length) el("folders").textContent = "No subfolders.";
+      for (var i = 0; i < data.folders.length; i++) {
+        (function (folder) {
+          var row = document.createElement("div");
+          row.className = "row";
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.checked = folder.selected;
+          box.indeterminate = folder.mixed;
+          box.setAttribute("aria-label", "Include " + folder.path);
+          box.onchange = function () {
+            var rulesKeys = Object.keys(draft.rules);
+            for (var j = 0; j < rulesKeys.length; j++) {
+              var rule = rulesKeys[j];
+              if (rule.indexOf(folder.path + "/") === 0) delete draft.rules[rule];
+            }
+            if (box.checked !== folder.inherited) draft.rules[folder.path] = box.checked;
+            else delete draft.rules[folder.path];
+            render();
+          };
+          var open = document.createElement("button");
+          open.type = "button";
+          open.textContent = folder.name + " ›";
+          open.onclick = function () { path = folder.path; render(); };
+          row.appendChild(box);
+          row.appendChild(open);
+          if (!folder.matches) {
+            var note = document.createElement("small");
+            note.textContent = "Filtered by regex";
+            row.appendChild(note);
+          }
+          el("folders").appendChild(row);
+        }(data.folders[i]));
+      }
+    }).catch(function (error) {
+      if (turn === generation) message(error);
+    });
+  }
+
+  function changeSource() {
+    var sel = el("sources");
+    var opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt._item) return;
+    source = opt._item;
+    path = "";
+    if (!hasProp(drafts, source.source)) {
+      drafts[source.source] = {
+        revision: source.revision,
+        policy: JSON.parse(JSON.stringify(source.policy))
+      };
+    }
+    draft = drafts[source.source].policy;
+    el("regex").value = draft.regex;
+    el("mount").textContent = source.mount;
+    el("status").textContent = "";
+    render();
+  }
+
+  function load() {
+    var previous = source ? source.source : null;
+    return call("get_library_settings").then(function (data) {
+      var sources = data.sources || [];
+      el("emptySources").hidden = !!sources.length;
+      el("panel").hidden = !sources.length;
+      if (!sources.length) return;
+      var sel = el("sources");
+      clearEl(sel);
+      var hasPrev = false;
+      for (var i = 0; i < sources.length; i++) {
+        var item = sources[i];
+        var option = new Option(item.label, item.source);
+        option._item = item;
+        sel.add(option);
+        if (previous && item.source === previous) hasPrev = true;
+      }
+      if (hasPrev) sel.value = previous;
+      changeSource();
+    });
+  }
+
+  var gridDisplay = el("gridDisplay");
+  var gridSelects = Array.prototype.slice.call(gridDisplay.querySelectorAll("select"));
+
+  function setGridControls(disabled) {
+    for (var i = 0; i < gridSelects.length; i++) gridSelects[i].disabled = disabled;
+    el("saveGridDisplay").disabled = disabled;
+  }
+
+  function showGridDisplay(data) {
+    for (var i = 0; i < gridSelects.length; i++) {
+      gridSelects[i].value = String(data[gridSelects[i].name]);
+    }
+  }
+
+  gridDisplay.onsubmit = function (e) {
+    e.preventDefault();
+    var status = el("gridDisplayStatus");
+    var values = {};
+    for (var i = 0; i < gridSelects.length; i++) {
+      values[gridSelects[i].name] = Number(gridSelects[i].value);
+    }
+    setGridControls(true);
+    call("save_grid_display", values).then(function (data) {
+      showGridDisplay(data);
+      status.textContent = "Saved. Reopen a media section to apply the layout.";
+      setGridControls(false);
+    }, function (error) {
+      status.textContent = error.message;
+      setGridControls(false);
+    });
+  };
+
+  call("get_grid_display").then(function (data) {
+    showGridDisplay(data);
+    setGridControls(false);
+  }).catch(function (error) {
+    el("gridDisplayStatus").textContent = error.message;
   });
-  showLgDev(data);
- }catch(error){el('lgDevStatus').textContent=error.message;}
- finally{el('saveLgDev').disabled=false;el('renewLgNow').disabled=false;}
-};
-el('renewLgNow').onclick=async()=>{
- el('renewLgNow').disabled=true;el('lgDevStatus').textContent='Renewing with LG…';
- try{showLgDev(await call('renew_lg_devmode_now',{}));}
- catch(error){el('lgDevStatus').textContent=error.message;el('renewLgNow').disabled=false;}
-};
-call('get_lg_devmode').then(showLgDev).catch(error=>{el('lgDevStatus').textContent=error.message;});
-function displayConnection(data){
- connections=data;
- el('stateWarning').hidden=data.state_persistent!==false;
- el('tmdbKey').value='';
- el('tmdbKey').placeholder=data.tmdb_has_key?'Saved key':'Enter your TMDB API key or v4 token';
- el('fetchTmdbNow').hidden=!data.tmdb_has_key;
- el('disconnectTmdb').hidden=!data.tmdb_has_key;
- el('saveTmdb').disabled=false;
- if(data.tmdb_has_key){
-  el('tmdbStatus').textContent=data.movies_total?'Connected · '+data.tmdb_matched+' of '+data.movies_total+' movies matched':'Connected · waiting for library scan';
- }else{
-  el('tmdbStatus').textContent='Not connected';
- }
- el('openSubtitlesKey').value='';
- el('openSubtitlesKey').placeholder=data.opensubtitles_has_key?'Saved key':'Enter OpenSubtitles API key';
- el('subdlKey').value='';
- el('subdlKey').placeholder=data.subdl_has_key?'Saved key':'Enter Subdl API key';
- el('clearSubtitles').hidden=!data.opensubtitles_has_key&&!data.subdl_has_key;
- el('saveSubtitles').disabled=false;
- el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;el('saveMcp').disabled=false;
- el('mcpStatus').textContent=data.mcp_enabled?'MCP access enabled':'MCP access disabled';
-}
-async function saveTmdb(disconnect){
- if(!disconnect&&connections.tmdb_has_key&&!el('tmdbKey').value.trim()){
-  el('tmdbStatus').textContent='Key is already saved. Enter a new key to replace it, or click Disconnect.';
-  return;
- }
- el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;el('fetchTmdbNow').disabled=true;
- try{
-  const data=await call('save_tmdb',{revision:connections.tmdb_revision,api_key:disconnect?'':el('tmdbKey').value});
-  displayConnection(data);
-  el('tmdbStatus').textContent=disconnect?'Disconnected.':(data.tmdb_has_key?'Saved. Fetching info & posters in the background…':'Not connected');
- }catch(e){el('tmdbStatus').textContent=e.message;}
- finally{el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;el('fetchTmdbNow').disabled=false;}
-}
-el('tmdb').onsubmit=e=>{e.preventDefault();saveTmdb(false);};
-el('disconnectTmdb').onclick=()=>saveTmdb(true);
-el('fetchTmdbNow').onclick=async()=>{
- el('fetchTmdbNow').disabled=true;el('saveTmdb').disabled=true;el('disconnectTmdb').disabled=true;
- el('tmdbStatus').textContent='Fetching media info & posters from TMDB…';
- try{
-  const data=await call('fetch_tmdb_now',{});
-  displayConnection(data);
-  el('tmdbStatus').textContent='Fetching media info & posters from TMDB… ('+data.tmdb_matched+' of '+data.movies_total+' matched)';
-  let polls=0;
-  const iv=setInterval(async()=>{
-   polls++;
-   try{
-    const next=await call('get_connections',{});
-    displayConnection(next);
-    if((next.movies_total>0&&next.tmdb_matched>=next.movies_total)||polls>=8){clearInterval(iv);}
-   }catch(_e){clearInterval(iv);}
-  },2000);
- }catch(e){el('tmdbStatus').textContent=e.message;}
- finally{el('fetchTmdbNow').disabled=false;el('saveTmdb').disabled=false;el('disconnectTmdb').disabled=false;}
-};
-async function saveSubtitles(clear){
- el('saveSubtitles').disabled=true;el('clearSubtitles').disabled=true;
- try{
-  const data=await call('save_subtitles_providers',{
-   revision:connections.subtitles_revision,
-   opensubtitles_api_key:clear?'':(el('openSubtitlesKey').value||null),
-   subdl_api_key:clear?'':(el('subdlKey').value||null)
+
+  var aiSettings;
+  function showAiSettings(data) {
+    aiSettings = data;
+    el("aiProvider").value = data.provider;
+    el("aiFields").hidden = !data.provider;
+    el("aiModel").value = data.model;
+    el("aiKey").value = "";
+    el("aiKey").placeholder = data.has_key ? "Saved key" : "Enter the provider API key";
+    el("aiProvider").disabled = false;
+    el("saveAi").disabled = false;
+  }
+
+  el("aiProvider").onchange = function () {
+    if (!aiSettings) return;
+    var original = el("aiProvider").value === aiSettings.provider;
+    el("aiFields").hidden = !el("aiProvider").value;
+    el("aiModel").value = original ? aiSettings.model : "";
+    el("aiKey").value = "";
+    el("aiKey").placeholder = original && aiSettings.has_key ? "Saved key" : "Enter the provider API key";
+  };
+
+  el("aiSettings").onsubmit = function (event) {
+    event.preventDefault();
+    el("aiStatus").textContent = "";
+    el("saveAi").disabled = true;
+    el("aiProvider").disabled = true;
+    call("save_ai_connection", {
+      provider: el("aiProvider").value || null,
+      model: el("aiModel").value,
+      api_key: el("aiKey").value || null,
+      revision: aiSettings.revision
+    }).then(function (data) {
+      showAiSettings(data);
+      el("aiStatus").textContent = data.has_key ? "Saved. Open Ask MediaCave on your TV." : "Saved. Ask MediaCave uses local search.";
+      el("saveAi").disabled = false;
+      el("aiProvider").disabled = false;
+    }, function (error) {
+      el("aiStatus").textContent = error.message;
+      el("saveAi").disabled = false;
+      el("aiProvider").disabled = false;
+    });
+  };
+
+  call("get_ai_connection").then(showAiSettings).catch(function (error) {
+    el("aiStatus").textContent = error.message;
   });
-  displayConnection(data);
-  el('subtitlesStatus').textContent=clear?'Cleared.':(data.opensubtitles_has_key||data.subdl_has_key?'Saved subtitle provider keys.':'No subtitle provider configured.');
- }catch(e){el('subtitlesStatus').textContent=e.message;}
- finally{el('saveSubtitles').disabled=false;el('clearSubtitles').disabled=false;}
-}
-el('subtitles').onsubmit=e=>{e.preventDefault();saveSubtitles(false);};
-el('clearSubtitles').onclick=()=>saveSubtitles(true);
-async function saveMcp(disable){
- el('saveMcp').disabled=true;el('disableMcp').disabled=true;
- try{
- const data=await call('save_mcp_access',{revision:connections.mcp_revision,token:disable?'':el('mcpToken').value});
- connections.mcp_revision=data.mcp_revision;el('mcpToken').value='';el('disableMcp').hidden=!data.mcp_enabled;
- el('mcpStatus').textContent=data.mcp_enabled?'Saved. Use this token in your MCP client.':'MCP access disabled';
- }catch(e){el('mcpStatus').textContent=e.message;}
- finally{el('saveMcp').disabled=false;el('disableMcp').disabled=false;}
-}
-el('mcpAccess').onsubmit=e=>{e.preventDefault();saveMcp(false);};el('disableMcp').onclick=()=>saveMcp(true);
-call('get_connections').then(displayConnection).catch(message);
-load().catch(message);
-el('sources').onchange=changeSource;
-el('up').onclick=()=>{path=path.split('/').slice(0,-1).join('/');render();};
-for(const [id,value] of [['all',true],['none',false]])el(id).onclick=()=>{draft.select_all=value;draft.rules={};render();};
-el('regex').oninput=()=>{draft.regex=el('regex').value;el('status').textContent='';buttons();clearTimeout(timer);timer=setTimeout(render,220);};
-el('reload').onclick=async()=>{drafts.delete(source.source);try{await load();}catch(error){message(error);}};
-el('save').onclick=async()=>{
- const item=source,edit=drafts.get(source.source),policy=JSON.parse(JSON.stringify(draft));saving=true;buttons();
- try{const result=await call('set_library_folders',{source:item.source,revision:edit.revision,policy});edit.revision=result.revision;item.policy=result.policy;item.revision=result.revision;el('status').textContent=item.label+' selection saved. The importer will rescan.';}
- catch(error){message(error);}finally{saving=false;buttons();}
-};
+
+  var perfSettings;
+  function setPerfControls(disabled) {
+    el("scanInterval").disabled = disabled;
+    el("previewWorkers").disabled = disabled;
+    el("savePerformance").disabled = disabled;
+  }
+
+  function showPerformance(data) {
+    perfSettings = data;
+    el("scanInterval").value = String(data.scan_interval_minutes);
+    el("previewWorkers").value = String(data.preview_workers);
+    setPerfControls(false);
+  }
+
+  el("performance").onsubmit = function (event) {
+    event.preventDefault();
+    var status = el("performanceStatus");
+    status.textContent = "";
+    setPerfControls(true);
+    call("save_performance_settings", {
+      scan_interval_minutes: Number(el("scanInterval").value),
+      preview_workers: Number(el("previewWorkers").value),
+      revision: perfSettings.revision
+    }).then(function (data) {
+      showPerformance(data);
+      status.textContent = "Saved. Applied to background workers.";
+    }, function (error) {
+      status.textContent = error.message;
+      setPerfControls(false);
+    });
+  };
+
+  call("get_performance_settings").then(showPerformance).catch(function (error) {
+    el("performanceStatus").textContent = error.message;
+  });
+
+  var lgDev;
+  function showLgDev(data) {
+    lgDev = data;
+    el("lgDevEnabled").checked = !!data.enabled;
+    el("lgDevEnabled").disabled = false;
+    el("lgDevToken").value = "";
+    el("lgDevToken").placeholder = data.has_token ? "Saved token" : "Paste session token from webOS Dev Manager";
+    el("saveLgDev").disabled = false;
+    el("renewLgNow").hidden = !data.has_token;
+    el("renewLgNow").disabled = false;
+    var parts = [data.enabled ? "Enabled" : "Disabled"];
+    if (data.last_renewed_at) parts.push("Last renewed " + new Date(data.last_renewed_at * 1000).toLocaleString());
+    if (data.last_status) parts.push(data.last_status);
+    el("lgDevStatus").textContent = parts.join(" · ");
+  }
+
+  el("lgDevMode").onsubmit = function (event) {
+    event.preventDefault();
+    el("saveLgDev").disabled = true;
+    el("renewLgNow").disabled = true;
+    call("save_lg_devmode", {
+      enabled: el("lgDevEnabled").checked,
+      session_token: el("lgDevToken").value || null,
+      revision: lgDev.revision
+    }).then(function (data) {
+      showLgDev(data);
+      el("saveLgDev").disabled = false;
+      el("renewLgNow").disabled = false;
+    }, function (error) {
+      el("lgDevStatus").textContent = error.message;
+      el("saveLgDev").disabled = false;
+      el("renewLgNow").disabled = false;
+    });
+  };
+
+  el("renewLgNow").onclick = function () {
+    el("renewLgNow").disabled = true;
+    el("lgDevStatus").textContent = "Renewing with LG…";
+    call("renew_lg_devmode_now", {}).then(showLgDev, function (error) {
+      el("lgDevStatus").textContent = error.message;
+      el("renewLgNow").disabled = false;
+    });
+  };
+
+  call("get_lg_devmode").then(showLgDev).catch(function (error) {
+    el("lgDevStatus").textContent = error.message;
+  });
+
+  function displayConnection(data) {
+    connections = data;
+    el("stateWarning").hidden = data.state_persistent !== false;
+    el("tmdbKey").value = "";
+    el("tmdbKey").placeholder = data.tmdb_has_key ? "Saved key" : "Enter your TMDB API key or v4 token";
+    el("fetchTmdbNow").hidden = !data.tmdb_has_key;
+    el("disconnectTmdb").hidden = !data.tmdb_has_key;
+    el("saveTmdb").disabled = false;
+    if (data.tmdb_has_key) {
+      el("tmdbStatus").textContent = data.movies_total ? "Connected · " + data.tmdb_matched + " of " + data.movies_total + " movies matched" : "Connected · waiting for library scan";
+    } else {
+      el("tmdbStatus").textContent = "Not connected";
+    }
+    el("openSubtitlesKey").value = "";
+    el("openSubtitlesKey").placeholder = data.opensubtitles_has_key ? "Saved key" : "Enter OpenSubtitles API key";
+    el("subdlKey").value = "";
+    el("subdlKey").placeholder = data.subdl_has_key ? "Saved key" : "Enter Subdl API key";
+    el("clearSubtitles").hidden = !data.opensubtitles_has_key && !data.subdl_has_key;
+    el("saveSubtitles").disabled = false;
+    var subParts = [];
+    if (data.opensubtitles_has_key) subParts.push("OpenSubtitles configured");
+    if (data.subdl_has_key) subParts.push("Subdl configured");
+    el("subtitlesStatus").textContent = subParts.length ? subParts.join(" · ") : "Not configured";
+    el("mcpToken").value = "";
+    el("disableMcp").hidden = !data.mcp_enabled;
+    el("saveMcp").disabled = false;
+    el("mcpStatus").textContent = data.mcp_enabled ? "MCP access enabled" : "MCP access disabled";
+  }
+
+  function saveTmdb(disconnect) {
+    if (!connections) return;
+    if (!disconnect && connections.tmdb_has_key && !el("tmdbKey").value.trim()) {
+      el("tmdbStatus").textContent = "Key is already saved. Enter a new key to replace it, or click Disconnect.";
+      return;
+    }
+    el("saveTmdb").disabled = true;
+    el("disconnectTmdb").disabled = true;
+    el("fetchTmdbNow").disabled = true;
+    call("save_tmdb", {
+      revision: connections.tmdb_revision,
+      api_key: disconnect ? "" : el("tmdbKey").value
+    }).then(function (data) {
+      displayConnection(data);
+      el("tmdbStatus").textContent = disconnect ? "Disconnected." : (data.tmdb_has_key ? "Saved. Fetching info & posters in the background…" : "Not connected");
+      el("saveTmdb").disabled = false;
+      el("disconnectTmdb").disabled = false;
+      el("fetchTmdbNow").disabled = false;
+    }, function (e) {
+      el("tmdbStatus").textContent = e.message;
+      el("saveTmdb").disabled = false;
+      el("disconnectTmdb").disabled = false;
+      el("fetchTmdbNow").disabled = false;
+    });
+  }
+
+  el("tmdb").onsubmit = function (e) { e.preventDefault(); saveTmdb(false); };
+  el("disconnectTmdb").onclick = function () { saveTmdb(true); };
+  el("fetchTmdbNow").onclick = function () {
+    el("fetchTmdbNow").disabled = true;
+    el("saveTmdb").disabled = true;
+    el("disconnectTmdb").disabled = true;
+    el("tmdbStatus").textContent = "Fetching media info & posters from TMDB…";
+    call("fetch_tmdb_now", {}).then(function (data) {
+      displayConnection(data);
+      el("tmdbStatus").textContent = "Fetching media info & posters from TMDB… (" + data.tmdb_matched + " of " + data.movies_total + " matched)";
+      var polls = 0;
+      var iv = setInterval(function () {
+        polls++;
+        call("get_connections", {}).then(function (next) {
+          displayConnection(next);
+          if ((next.movies_total > 0 && next.tmdb_matched >= next.movies_total) || polls >= 8) {
+            clearInterval(iv);
+          }
+        }, function () { clearInterval(iv); });
+      }, 2000);
+      el("fetchTmdbNow").disabled = false;
+      el("saveTmdb").disabled = false;
+      el("disconnectTmdb").disabled = false;
+    }, function (e) {
+      el("tmdbStatus").textContent = e.message;
+      el("fetchTmdbNow").disabled = false;
+      el("saveTmdb").disabled = false;
+      el("disconnectTmdb").disabled = false;
+    });
+  };
+
+  function saveSubtitles(clear) {
+    if (!connections) return;
+    el("saveSubtitles").disabled = true;
+    el("clearSubtitles").disabled = true;
+    call("save_subtitles_providers", {
+      revision: connections.subtitles_revision,
+      opensubtitles_api_key: clear ? "" : (el("openSubtitlesKey").value || null),
+      subdl_api_key: clear ? "" : (el("subdlKey").value || null)
+    }).then(function (data) {
+      displayConnection(data);
+      el("subtitlesStatus").textContent = clear ? "Cleared." : (data.opensubtitles_has_key || data.subdl_has_key ? "Saved subtitle provider keys." : "No subtitle provider configured.");
+      el("saveSubtitles").disabled = false;
+      el("clearSubtitles").disabled = false;
+    }, function (e) {
+      el("subtitlesStatus").textContent = e.message;
+      el("saveSubtitles").disabled = false;
+      el("clearSubtitles").disabled = false;
+    });
+  }
+
+  el("subtitles").onsubmit = function (e) { e.preventDefault(); saveSubtitles(false); };
+  el("clearSubtitles").onclick = function () { saveSubtitles(true); };
+
+  function saveMcp(disable) {
+    if (!connections) return;
+    el("saveMcp").disabled = true;
+    el("disableMcp").disabled = true;
+    call("save_mcp_access", {
+      revision: connections.mcp_revision,
+      token: disable ? "" : el("mcpToken").value
+    }).then(function (data) {
+      connections.mcp_revision = data.mcp_revision;
+      el("mcpToken").value = "";
+      el("disableMcp").hidden = !data.mcp_enabled;
+      el("mcpStatus").textContent = data.mcp_enabled ? "Saved. Use this token in your MCP client." : "MCP access disabled";
+      el("saveMcp").disabled = false;
+      el("disableMcp").disabled = false;
+    }, function (e) {
+      el("mcpStatus").textContent = e.message;
+      el("saveMcp").disabled = false;
+      el("disableMcp").disabled = false;
+    });
+  }
+
+  el("mcpAccess").onsubmit = function (e) { e.preventDefault(); saveMcp(false); };
+  el("disableMcp").onclick = function () { saveMcp(true); };
+
+  call("get_connections").then(displayConnection).catch(message);
+  load().catch(message);
+
+  el("sources").onchange = changeSource;
+  el("up").onclick = function () {
+    var parts = path.split("/");
+    parts.pop();
+    path = parts.join("/");
+    render();
+  };
+  el("all").onclick = function () { draft.select_all = true; draft.rules = {}; render(); };
+  el("none").onclick = function () { draft.select_all = false; draft.rules = {}; render(); };
+  el("regex").oninput = function () {
+    draft.regex = el("regex").value;
+    el("status").textContent = "";
+    buttons();
+    clearTimeout(timer);
+    timer = setTimeout(render, 220);
+  };
+  el("reload").onclick = function () {
+    if (source) delete drafts[source.source];
+    load().catch(message);
+  };
+  el("save").onclick = function () {
+    if (!source) return;
+    var item = source;
+    var edit = drafts[source.source];
+    var policy = JSON.parse(JSON.stringify(draft));
+    saving = true;
+    buttons();
+    call("set_library_folders", {
+      source: item.source,
+      revision: edit.revision,
+      policy: policy
+    }).then(function (result) {
+      edit.revision = result.revision;
+      item.policy = result.policy;
+      item.revision = result.revision;
+      el("status").textContent = item.label + " selection saved. The importer will rescan.";
+      saving = false;
+      buttons();
+    }, function (error) {
+      message(error);
+      saving = false;
+      buttons();
+    });
+  };
+}());
 </script>
 </html>
