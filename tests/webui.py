@@ -290,6 +290,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b"replaceChildren(" not in settings_html and b"?." not in settings_html and b"Object.fromEntries" not in settings_html
         assert b"handleNativeBack" in settings_html
         assert b".card:hover" not in html
+        assert "Next →".encode() in html and b"moviePage" in html
+        assert b'<div role="button" class="' in html and b'<button class="card' not in html
         assert call(base + "/tv/logo.png")[2].startswith(b"\x89PNG")
         assert call(base + "/tv/logo-mark.png")[2].startswith(b"\x89PNG")
 

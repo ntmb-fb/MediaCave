@@ -5,42 +5,43 @@
 <link rel="icon" type="image/png" href="/tv/logo-mark.png">
 <title>Library settings · Bui’s Media Cave</title>
 <style>
-:root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(10,14,22,.96);--border:rgba(255,255,255,.1);--text:#f3f5f8;--muted:#a6b2c6;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:84px;font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+:root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(10,14,22,.96);--border:rgba(255,255,255,.1);--text:#f3f5f8;--muted:#a6b2c6;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:4.5rem;color:var(--text);background:var(--bg)}
+html{font-size:16px}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
-.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .2s ease-out;overflow:hidden}
-.rail.expanded{width:244px;box-shadow:18px 0 44px rgba(0,0,0,.72)}
-.rail.pinned{width:244px;box-shadow:none}
-.brand{position:relative;display:flex;align-items:center;height:48px;margin-bottom:14px;padding:0 10px;white-space:nowrap}
-.brand-logo-mark{width:40px;height:40px;object-fit:contain;flex-shrink:0;transition:opacity .16s ease}
-.brand-logo-full{position:absolute;left:12px;height:38px;width:auto;max-width:196px;object-fit:contain;opacity:0;pointer-events:none;transition:opacity .18s ease}
+body{margin:0;min-height:100vh;color:var(--text);font:500 1rem/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
+.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:0.9rem 0.55rem;display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .18s ease-out;overflow:hidden}
+.rail.expanded{width:13rem;box-shadow:18px 0 44px rgba(0,0,0,.72)}
+.rail.pinned{width:13rem;box-shadow:none}
+.brand{position:relative;display:flex;align-items:center;height:2.6rem;margin-bottom:0.65rem;padding:0 0.5rem;white-space:nowrap}
+.brand-logo-mark{width:2.2rem;height:2.2rem;object-fit:contain;flex-shrink:0}
+.brand-logo-full{position:absolute;left:0.55rem;height:2.1rem;width:auto;max-width:10.5rem;object-fit:contain;opacity:0;pointer-events:none}
 .rail.expanded .brand-logo-mark{opacity:0}
 .rail.expanded .brand-logo-full{opacity:1}
-.header-logo{height:38px;width:auto;display:block;object-fit:contain}
+.header-logo{height:2.2rem;width:auto;display:block;object-fit:contain}
 .header-left{display:flex;align-items:center}
-.header-left small{margin-left:14px;font-size:15px}
-.nav-item{display:flex;align-items:center;padding:13px 16px;margin-bottom:8px;border-radius:12px;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left;transition:background .14s ease,color .14s ease,transform .14s ease}
-.nav-item svg{width:24px;height:24px;flex-shrink:0;margin-right:16px}
-.nav-label{font-size:15px;font-weight:600;opacity:0;transition:opacity .16s ease}
+.header-left small{margin-left:0.75rem;font-size:0.85rem}
+.nav-item{display:flex;align-items:center;padding:0.58rem 0.72rem;margin-bottom:0.32rem;border-radius:0.5rem;color:var(--muted);background:transparent;border:2px solid transparent;cursor:pointer;white-space:nowrap;text-align:left}
+.nav-item svg{width:1.75rem;height:1.75rem;flex-shrink:0;margin-right:0.75rem}
+.nav-label{font-size:1.05rem;font-weight:600;opacity:0}
 .rail.expanded .nav-label{opacity:1}
 .nav-item.active{color:var(--text);background:rgba(255,255,255,.09)}
 .nav-item.pin-active{color:var(--gold)}
-.nav-item:focus{color:#111;background:var(--gold);transform:translateX(2px);outline:none}
+.nav-item:focus{color:#111;background:var(--gold);outline:none}
 .nav-spacer{flex:1}
-.settings-shell{margin-left:var(--rail-w);transition:margin-left .2s ease-out}
-body.rail-pinned .settings-shell{margin-left:244px}
-header,main{max-width:920px;margin:auto;padding:24px}
-header{border-bottom:1px solid var(--border);font-size:20px;font-weight:750;letter-spacing:-.03em;display:flex;align-items:center;justify-content:space-between}
-main{padding-top:34px}
-h1{font-size:36px;margin:0 0 20px;letter-spacing:-.04em}
-h2{font-size:22px;margin:0}
-p{margin:8px 0 16px;color:var(--muted)}
+.settings-shell{margin-left:var(--rail-w);transition:margin-left .18s ease-out}
+body.rail-pinned .settings-shell{margin-left:13rem}
+header,main{max-width:44rem;margin:auto;padding:1.25rem 1.5rem}
+header{border-bottom:1px solid var(--border);font-size:1.1rem;font-weight:750;letter-spacing:-.03em;display:flex;align-items:center;justify-content:space-between}
+main{padding-top:1.5rem}
+h1{font-size:1.9rem;margin:0 0 0.9rem;letter-spacing:-.04em}
+h2{font-size:1.25rem;margin:0}
+p{margin:0.45rem 0 0.85rem;color:var(--muted)}
 label{font-weight:600}
 button,input,select{font:inherit}
-input:not([type=checkbox]),select{padding:10px 14px;color:var(--text);background:var(--surface-2);border:2px solid rgba(255,255,255,.16);border-radius:8px;max-width:100%}
+input:not([type=checkbox]),select{padding:0.5rem 0.7rem;color:var(--text);background:var(--surface-2);border:2px solid rgba(255,255,255,.16);border-radius:0.42rem;font-size:0.9rem;max-width:100%}
 input:not([type=checkbox]):focus,select:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.35);outline:none}
 input[type=checkbox]:focus{outline:3px solid var(--gold);outline-offset:2px}
-button{padding:9px 15px;color:var(--text);background:rgba(255,255,255,.09);border:2px solid rgba(255,255,255,.14);border-radius:9px;cursor:pointer;font-weight:600;transition:background .14s ease,border-color .14s ease}
+button{padding:0.48rem 0.8rem;color:var(--text);background:rgba(255,255,255,.09);border:2px solid rgba(255,255,255,.14);border-radius:0.45rem;font-size:0.9rem;cursor:pointer;font-weight:600}
 button:hover:not(:disabled){border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.14)}
 button:focus:not(:disabled){border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.45);outline:none}
 button:disabled{opacity:.5;cursor:default}
@@ -49,48 +50,21 @@ button.primary:hover:not(:disabled){background:linear-gradient(135deg,#ffd068,va
 button.primary:focus:not(:disabled){border-color:#fff;box-shadow:0 0 0 3px var(--gold)}
 a{color:var(--gold)}
 a:focus{outline:3px solid var(--gold);outline-offset:2px}
-article{padding:26px;background:rgba(16,20,29,.94);border:1px solid var(--border);border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.35)}
-.bar{display:flex;align-items:center;flex-wrap:wrap;margin:14px 0}
-.bar>*{margin-right:10px;margin-top:4px;margin-bottom:4px}
+article{padding:1.25rem;background:rgba(16,20,29,.94);border:1px solid var(--border);border-radius:0.6rem;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+.bar{display:flex;align-items:center;flex-wrap:wrap;margin:0.75rem 0}
+.bar>*{margin-right:0.55rem;margin-top:0.2rem;margin-bottom:0.2rem}
 .between{justify-content:space-between}
 small,output{color:var(--muted)}
 .rows{border-top:1px solid var(--border)}
-.row{display:flex;align-items:center;border-bottom:1px solid var(--border);min-height:46px}
-.row input{height:19px;width:19px;margin-right:12px;accent-color:var(--gold)}
-.row button{border:0;background:transparent;text-align:left;flex:1;padding:10px 6px;overflow-wrap:anywhere}
+.row{display:flex;align-items:center;border-bottom:1px solid var(--border);min-height:2.4rem}
+.row input{height:1.05rem;width:1.05rem;margin-right:0.6rem;accent-color:var(--gold)}
+.row button{border:0;background:transparent;text-align:left;flex:1;padding:0.5rem 0.35rem;overflow-wrap:anywhere}
 .muted{color:var(--muted)}
-#status{min-height:24px;margin:10px 0}
+#status{min-height:1.3rem;margin:0.5rem 0}
 #path{overflow-wrap:anywhere}
-details{margin-top:24px}
-footer{margin:24px 0}
+details{margin-top:1.2rem}
+footer{margin:1.2rem 0}
 summary{cursor:pointer}
-
-@media(min-width:1200px){
-  :root{--rail-w:96px;font-size:20px}
-  body{font-size:20px}
-  .rail.expanded,.rail.pinned{width:290px}
-  body.rail-pinned .settings-shell{margin-left:290px}
-  .brand{height:54px;padding:0 12px}
-  .brand-logo-mark{width:46px;height:46px}
-  .brand-logo-full{height:44px;max-width:240px}
-  .header-logo{height:46px}
-  .header-left small{font-size:19px}
-  .nav-item{padding:14px 18px}
-  .nav-item svg{width:30px;height:30px;margin-right:18px}
-  .nav-label{font-size:21px}
-  header,main{max-width:1100px;padding:28px 36px}
-  h1{font-size:44px}
-  h2{font-size:28px}
-  article{padding:32px}
-  input:not([type=checkbox]),select{padding:12px 16px;font-size:19px}
-  button{padding:12px 20px;font-size:19px}
-  .row{min-height:54px}
-  .row input{height:24px;width:24px}
-}
-@media(max-width:600px){
-  h1{font-size:29px}
-  article{padding:18px}
-}
 </style>
 <nav id="rail" class="rail" aria-label="Primary"></nav>
 <div class="settings-shell">
@@ -185,6 +159,34 @@ summary{cursor:pointer}
   function hasProp(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
   }
+
+  function isAndroidTv() {
+    if (window.MediaCaveAndroid) return true;
+    var p = "";
+    try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
+    if (p === "androidtv" || p === "android") return true;
+    return /Android/i.test(navigator.userAgent || "");
+  }
+
+  function applyScale() {
+    var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
+    var p = "";
+    try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
+    var ua = navigator.userAgent || "";
+    var tv = !!(p === "webos" || p === "androidtv" || p === "android" || window.MediaCaveAndroid || /Web0S|webOS|SMART-TV|SmartTV|Tizen|Android/i.test(ua) || vw >= 1800);
+    var rootPx = 16;
+    if (isAndroidTv()) {
+      rootPx = Math.max(15, Math.min(26, Math.round(vw / 54)));
+    } else if (tv) {
+      rootPx = Math.max(24, Math.min(64, Math.round(vw / 64)));
+    } else if (vw < 720) {
+      rootPx = 14;
+    }
+    document.documentElement.style.fontSize = rootPx + "px";
+  }
+
+  applyScale();
+  window.addEventListener("resize", applyScale);
 
   var RAIL_ICONS = {
     home: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
