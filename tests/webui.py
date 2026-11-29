@@ -292,6 +292,19 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b".card:hover" not in html
         assert "Next →".encode() in html and b"moviePage" in html
         assert b'<div role="button" class="' in html and b'<button class="card' not in html
+        assert b"movieMic" in html
+        assert b"save_tv_display" in settings_html and b"s-focused" in settings_html
+        tv_disp0 = post_json(base + "/settings/api/get_tv_display", {})
+        assert tv_disp0["lg"]["per_page"] == 15 and tv_disp0["shield"]["per_page"] == 24 and tv_disp0["web"]["per_page"] == 24
+        tv_disp1 = post_json(
+            base + "/settings/api/save_tv_display",
+            {
+                "lg": {"per_page": 10, "scale_percent": 120},
+                "shield": {"per_page": 36, "scale_percent": 90},
+                "web": {"per_page": 30, "scale_percent": 100},
+            },
+        )
+        assert tv_disp1["lg"]["per_page"] == 10 and tv_disp1["shield"]["per_page"] == 36
         assert call(base + "/tv/logo.png")[2].startswith(b"\x89PNG")
         assert call(base + "/tv/logo-mark.png")[2].startswith(b"\x89PNG")
 
@@ -399,12 +412,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert get_json(base + "/tv/api/home-videos")["items"]
         assert get_json(base + "/tv/api/folders/home")["items"][0]["kind"] == "clip"
 
-        # Save AI connection + verify graceful SIGTERM restart preserves all API settings without env vars
+        # Save AI connection (DeepSeek) + verify graceful SIGTERM restart preserves all API & display settings without env vars
         saved_ai = post_json(
             base + "/settings/api/save_ai_connection",
-            {"provider": "openai", "model": "", "api_key": "persist-ai-key", "revision": 0},
+            {"provider": "deepseek", "model": "", "api_key": "persist-ds-key", "revision": 0},
         )
-        assert saved_ai["has_key"] is True and saved_ai["provider"] == "openai"
+        assert saved_ai["has_key"] is True and saved_ai["provider"] == "deepseek"
         conn_before = post_json(base + "/settings/api/get_connections", {})
         assert conn_before["state_persistent"] is True
     finally:
@@ -447,9 +460,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert conn_after["opensubtitles_has_key"] is True
         assert conn_after["subdl_has_key"] is True
         ai_after = post_json(base + "/settings/api/get_ai_connection", {})
-        assert ai_after["provider"] == "openai" and ai_after["has_key"] is True
+        assert ai_after["provider"] == "deepseek" and ai_after["has_key"] is True
         lg_after = post_json(base + "/settings/api/get_lg_devmode", {})
         assert lg_after["has_token"] is True
+        boot_after = get_json(base + "/tv/api/bootstrap")
+        assert boot_after["client_display"]["lg"] == {"per_page": 10, "scale_percent": 120}
+        assert boot_after["client_display"]["shield"] == {"per_page": 36, "scale_percent": 90}
+        assert boot_after["client_display"]["web"] == {"per_page": 30, "scale_percent": 100}
 
         # Disconnecting TMDB makes per-movie TMDB fetch report no_key
         post_json(
@@ -462,7 +479,7 @@ with tempfile.TemporaryDirectory() as tmp:
         proc2.terminate()
         proc2.wait(timeout=10)
 
-    # Fresh DB seeded from MEDIACAVE_AI_* env vars
+    # Fresh DB seeded from MEDIACAVE_DEEPSEEK_API_KEY env var
     ai_seed_proc = subprocess.Popen(
         [
             binary,
@@ -480,8 +497,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ],
         env={
             **clean_env,
-            "MEDIACAVE_AI_PROVIDER": "deepseek",
-            "MEDIACAVE_AI_API_KEY": "env-ds-key",
+            "MEDIACAVE_DEEPSEEK_API_KEY": "env-ds-key",
         },
     )
     try:

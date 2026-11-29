@@ -238,12 +238,14 @@ async fn bootstrap(State(app): App) -> ApiResult<Json<Value>> {
             .first()
             .or_else(|| recent.first())
             .map(MediaCard::to_json);
+        let client_display = crate::settings::tv_display(&db).map_err(internal)?;
 
         Ok(Json(json!({
             "base": app.base,
             "version": env!("CARGO_PKG_VERSION"),
             "ai_enabled": ai_status["has_key"],
             "ai_provider": ai_status["provider"],
+            "client_display": client_display,
             "sections": {
                 "shows": has_shows,
                 "photos": !app.library.albums.is_empty() || app.personal.contains_key("photo"),

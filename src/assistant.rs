@@ -79,6 +79,22 @@ fn seed_from_env(
     Ok(())
 }
 
+fn seed_from_provider_env(db: &Connection, model: &str) -> rusqlite::Result<()> {
+    for (provider, env_name) in [
+        ("deepseek", "MEDIACAVE_DEEPSEEK_API_KEY"),
+        ("openai", "MEDIACAVE_OPENAI_API_KEY"),
+        ("claude", "MEDIACAVE_CLAUDE_API_KEY"),
+        ("gemini", "MEDIACAVE_GEMINI_API_KEY"),
+    ] {
+        if let Ok(key) = std::env::var(env_name)
+            && !key.trim().is_empty()
+        {
+            seed_from_env(db, provider, model, &key)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS ai_connection (
@@ -87,12 +103,14 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
          );
          INSERT OR IGNORE INTO ai_connection(id,provider,model,api_key) VALUES(1,'','','');",
     )?;
+    let model = std::env::var("MEDIACAVE_AI_MODEL").unwrap_or_default();
     seed_from_env(
         db,
         &std::env::var("MEDIACAVE_AI_PROVIDER").unwrap_or_default(),
-        &std::env::var("MEDIACAVE_AI_MODEL").unwrap_or_default(),
+        &model,
         &std::env::var("MEDIACAVE_AI_API_KEY").unwrap_or_default(),
-    )
+    )?;
+    seed_from_provider_env(db, &model)
 }
 
 pub(crate) fn status(db: &Connection) -> rusqlite::Result<Value> {
@@ -574,5 +592,13 @@ mod tests {
         let kept = status(&db).unwrap();
         assert_eq!(kept["provider"], "openai");
         assert_eq!(kept["model"], "gpt-4o-mini");
+
+        let ds_db = Connection::open_in_memory().unwrap();
+        init(&ds_db).unwrap();
+        seed_from_env(&ds_db, "deepseek", "", "env-ds-key").unwrap();
+        let ds_seeded = status(&ds_db).unwrap();
+        assert_eq!(ds_seeded["provider"], "deepseek");
+        assert_eq!(ds_seeded["model"], Provider::Deepseek.default_model());
+        assert_eq!(ds_seeded["has_key"], true);
     }
 }

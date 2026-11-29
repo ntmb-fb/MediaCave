@@ -52,6 +52,15 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
              section TEXT PRIMARY KEY, per_page INTEGER NOT NULL CHECK(per_page IN (4,8,12))
          );
          INSERT OR IGNORE INTO grid_display VALUES('movies',8),('shows',8),('videos',8),('photos',8);
+         CREATE TABLE IF NOT EXISTS tv_client_display (
+             client TEXT PRIMARY KEY CHECK(client IN ('web','lg','shield')),
+             per_page INTEGER NOT NULL CHECK(per_page IN (8,10,12,15,20,24,30,36,48)),
+             scale_percent INTEGER NOT NULL CHECK(scale_percent BETWEEN 60 AND 160)
+         );
+         INSERT OR IGNORE INTO tv_client_display VALUES
+             ('web',24,100),
+             ('lg',15,100),
+             ('shield',24,100);
          CREATE TABLE IF NOT EXISTS performance_settings (
              id INTEGER PRIMARY KEY CHECK(id=1),
              scan_interval_minutes INTEGER NOT NULL DEFAULT 30 CHECK(scan_interval_minutes IN (5,15,30,60,180,360)),
@@ -134,6 +143,61 @@ fn grid_display(db: &Connection) -> rusqlite::Result<Value> {
     Ok(Value::Object(result))
 }
 
+const TV_CLIENTS: [&str; 3] = ["web", "lg", "shield"];
+
+pub(crate) fn tv_display(db: &Connection) -> rusqlite::Result<Value> {
+    let mut stmt = db.prepare("SELECT client, per_page, scale_percent FROM tv_client_display")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut result = serde_json::Map::new();
+    for row in rows {
+        let (client, per_page, scale_percent) = row?;
+        result.insert(
+            client,
+            json!({
+                "per_page": per_page,
+                "scale_percent": scale_percent,
+            }),
+        );
+    }
+    Ok(Value::Object(result))
+}
+
+fn save_tv_display(db: &mut Connection, args: Value) -> anyhow::Result<Value> {
+    let mut updates = Vec::with_capacity(TV_CLIENTS.len());
+    for client in TV_CLIENTS {
+        let entry = &args[client];
+        let Some(per_page) = entry["per_page"]
+            .as_i64()
+            .filter(|n| matches!(n, 8 | 10 | 12 | 15 | 20 | 24 | 30 | 36 | 48))
+        else {
+            anyhow::bail!("Choose a supported items-per-page value for each device.");
+        };
+        let Some(scale_percent) = entry["scale_percent"]
+            .as_i64()
+            .filter(|n| (60..=160).contains(n))
+        else {
+            anyhow::bail!("Choose a UI scale between 60% and 160% for each device.");
+        };
+        updates.push((client, per_page, scale_percent));
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (client, per_page, scale_percent) in updates {
+        tx.execute(
+            "UPDATE tv_client_display SET per_page=?1, scale_percent=?2 WHERE client=?3",
+            rusqlite::params![per_page, scale_percent, client],
+        )?;
+    }
+    let updated = tv_display(&tx)?;
+    tx.commit()?;
+    Ok(updated)
+}
+
 pub(crate) fn routes() -> Router<Arc<Pilot>> {
     Router::new()
         .route("/settings", get(page))
@@ -169,6 +233,54 @@ fn check_origin(app: &Pilot, headers: &HeaderMap) -> Result<(), StatusCode> {
     Ok(())
 }
 
+fn is_anonymous_volume_root(root: &str) -> bool {
+    let mut parts = root.split('/');
+    while let Some(seg) = parts.next() {
+        if seg == "volumes"
+            && let Some(id) = parts.next()
+            && id.len() == 64
+            && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && parts.next() == Some("_data")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn mountinfo_has_anonymous_volume(mountinfo: &str, target_dir: &str) -> bool {
+    let normalized = target_dir.trim_end_matches('/');
+    let target = if normalized.is_empty() {
+        "/"
+    } else {
+        normalized
+    };
+    let mut best_len = 0usize;
+    let mut best_root = "";
+    for line in mountinfo.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_id), Some(_parent), Some(_dev), Some(root), Some(mp)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let matches = mp == "/"
+            || target == mp
+            || (mp != "/"
+                && target.starts_with(mp)
+                && target.as_bytes().get(mp.len()) == Some(&b'/'));
+        if matches && mp.len() >= best_len {
+            best_len = mp.len();
+            best_root = root;
+        }
+    }
+    best_len > 0 && is_anonymous_volume_root(best_root)
+}
+
 fn state_is_persistent(db_path: &std::path::Path) -> bool {
     if !std::path::Path::new("/.dockerenv").exists() {
         return true;
@@ -181,11 +293,20 @@ fn state_is_persistent(db_path: &std::path::Path) -> bool {
     let (Ok(dir_meta), Ok(root_meta)) = (std::fs::metadata(dir), std::fs::metadata("/")) else {
         return true;
     };
-    dir_meta.dev() != root_meta.dev()
+    if dir_meta.dev() == root_meta.dev() {
+        return false;
+    }
+    if let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") {
+        let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if mountinfo_has_anonymous_volume(&mountinfo, &resolved.to_string_lossy()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn checkpoint_wal(db: &Connection) {
-    let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }
 
 async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, StatusCode> {
@@ -226,6 +347,17 @@ async fn execute(app: Arc<Pilot>, method: String, args: Value) -> Result<Value, 
         }
         if method == "get_grid_display" {
             return Ok(grid_display(&db)?);
+        }
+        if method == "get_tv_display" {
+            return Ok(tv_display(&db)?);
+        }
+        if method == "save_tv_display" {
+            let result =
+                save_tv_display(&mut db, args).unwrap_or_else(|e| json!({"error": e.to_string()}));
+            if result.get("error").is_none() {
+                checkpoint_wal(&db);
+            }
+            return Ok(result);
         }
         if method == "get_performance_settings" {
             return Ok(serde_json::to_value(performance(&db)?)?);
@@ -450,5 +582,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(conflict["conflict"], true);
+    }
+
+    #[test]
+    fn tv_display_and_mountinfo_persistence() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let initial = tv_display(&db).unwrap();
+        assert_eq!(initial["web"]["per_page"], 24);
+        assert_eq!(initial["lg"]["per_page"], 15);
+        assert_eq!(initial["shield"]["per_page"], 24);
+        assert_eq!(initial["lg"]["scale_percent"], 100);
+
+        let updated = save_tv_display(
+            &mut db,
+            json!({
+                "web": {"per_page": 30, "scale_percent": 90},
+                "lg": {"per_page": 10, "scale_percent": 120},
+                "shield": {"per_page": 36, "scale_percent": 110},
+            }),
+        )
+        .unwrap();
+        assert_eq!(updated["lg"]["per_page"], 10);
+        assert_eq!(updated["lg"]["scale_percent"], 120);
+        assert_eq!(updated["shield"]["per_page"], 36);
+
+        assert!(
+            save_tv_display(
+                &mut db,
+                json!({
+                    "web": {"per_page": 99, "scale_percent": 100},
+                    "lg": {"per_page": 15, "scale_percent": 100},
+                    "shield": {"per_page": 24, "scale_percent": 100},
+                }),
+            )
+            .is_err()
+        );
+
+        let anon_mount = "101 99 8:1 /docker/volumes/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/_data /state rw - ext4 /dev/sda1 rw";
+        assert!(mountinfo_has_anonymous_volume(anon_mount, "/state"));
+
+        let named_mount =
+            "101 99 8:1 /docker/volumes/mediacave-state/_data /state rw - ext4 /dev/sda1 rw";
+        assert!(!mountinfo_has_anonymous_volume(named_mount, "/state"));
+
+        let bind_mount = "101 99 8:1 /volume1/docker/mediacave/state /state rw - ext4 /dev/sda1 rw";
+        assert!(!mountinfo_has_anonymous_volume(bind_mount, "/state"));
     }
 }

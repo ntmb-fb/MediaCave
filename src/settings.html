@@ -8,6 +8,7 @@
 :root{color-scheme:dark;--bg:#080a0f;--surface:#10141d;--surface-2:#171d2a;--glass:rgba(10,14,22,.96);--border:rgba(255,255,255,.1);--text:#f3f5f8;--muted:#a6b2c6;--gold:#f5b53d;--gold-deep:#c98208;--rail-w:4.5rem;color:var(--text);background:var(--bg)}
 html{font-size:16px}
 *{box-sizing:border-box}
+*:focus,*:focus-visible,*:active{outline:none !important}
 body{margin:0;min-height:100vh;color:var(--text);font:500 1rem/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
 .rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:0.9rem 0.55rem;display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .18s ease-out;overflow:hidden}
 .rail.expanded{width:13rem;box-shadow:18px 0 44px rgba(0,0,0,.72)}
@@ -26,11 +27,11 @@ body{margin:0;min-height:100vh;color:var(--text);font:500 1rem/1.5 -apple-system
 .rail.expanded .nav-label{opacity:1}
 .nav-item.active{color:var(--text);background:rgba(255,255,255,.09)}
 .nav-item.pin-active{color:var(--gold)}
-.nav-item:focus{color:#111;background:var(--gold);outline:none}
+.nav-item.s-focused{color:#111 !important;background:var(--gold) !important;border-color:#fff !important;box-shadow:none !important}
 .nav-spacer{flex:1}
 .settings-shell{margin-left:var(--rail-w);transition:margin-left .18s ease-out}
 body.rail-pinned .settings-shell{margin-left:13rem}
-header,main{max-width:44rem;margin:auto;padding:1.25rem 1.5rem}
+header,main{max-width:46rem;margin:auto;padding:1.25rem 1.5rem}
 header{border-bottom:1px solid var(--border);font-size:1.1rem;font-weight:750;letter-spacing:-.03em;display:flex;align-items:center;justify-content:space-between}
 main{padding-top:1.5rem}
 h1{font-size:1.9rem;margin:0 0 0.9rem;letter-spacing:-.04em}
@@ -39,20 +40,18 @@ p{margin:0.45rem 0 0.85rem;color:var(--muted)}
 label{font-weight:600}
 button,input,select{font:inherit}
 input:not([type=checkbox]),select{padding:0.5rem 0.7rem;color:var(--text);background:var(--surface-2);border:2px solid rgba(255,255,255,.16);border-radius:0.42rem;font-size:0.9rem;max-width:100%}
-input:not([type=checkbox]):focus,select:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.35);outline:none}
-input[type=checkbox]:focus{outline:3px solid var(--gold);outline-offset:2px}
 button{padding:0.48rem 0.8rem;color:var(--text);background:rgba(255,255,255,.09);border:2px solid rgba(255,255,255,.14);border-radius:0.45rem;font-size:0.9rem;cursor:pointer;font-weight:600}
-button:hover:not(:disabled){border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.14)}
-button:focus:not(:disabled){border-color:var(--gold);box-shadow:0 0 0 3px rgba(245,181,61,.45);outline:none}
-button:disabled{opacity:.5;cursor:default}
+button:disabled,select:disabled,input:disabled{opacity:.5;cursor:default}
 button.primary{background:linear-gradient(135deg,var(--gold),var(--gold-deep));color:#111;border-color:transparent;font-weight:750}
-button.primary:hover:not(:disabled){background:linear-gradient(135deg,#ffd068,var(--gold))}
-button.primary:focus:not(:disabled){border-color:#fff;box-shadow:0 0 0 3px var(--gold)}
 a{color:var(--gold)}
-a:focus{outline:3px solid var(--gold);outline-offset:2px}
+.s-focused{border-color:var(--gold) !important;box-shadow:0 0 0 3px var(--gold) !important}
+button.primary.s-focused{border-color:#fff !important;box-shadow:0 0 0 3px var(--gold) !important}
+input[type=checkbox].s-focused,a.s-focused,summary.s-focused{box-shadow:0 0 0 3px var(--gold) !important;border-radius:0.3rem}
+.s-editing{border-color:#fff !important;box-shadow:0 0 0 4px var(--gold) !important;background:#20283a !important}
 article{padding:1.25rem;background:rgba(16,20,29,.94);border:1px solid var(--border);border-radius:0.6rem;box-shadow:0 16px 40px rgba(0,0,0,.35)}
 .bar{display:flex;align-items:center;flex-wrap:wrap;margin:0.75rem 0}
 .bar>*{margin-right:0.55rem;margin-top:0.2rem;margin-bottom:0.2rem}
+.dev-lbl{min-width:8.5rem}
 .between{justify-content:space-between}
 small,output{color:var(--muted)}
 .rows{border-top:1px solid var(--border)}
@@ -72,8 +71,26 @@ summary{cursor:pointer}
 <main>
 <h1>Library settings</h1>
 <article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
+<article style="margin-bottom:16px">
+<form id="tvDisplay"><h2>Display &amp; Scaling (per device)</h2>
+<p>Set items per page and UI scale separately for LG TV, NVIDIA Shield, and Web browsers.</p>
+<div class="bar"><label class="dev-lbl" for="lgPerPage">LG TV</label>
+<select id="lgPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15" selected>15 / page</option><option value="20">20 / page</option><option value="24">24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
+<select id="lgScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+</div>
+<div class="bar"><label class="dev-lbl" for="shieldPerPage">NVIDIA Shield</label>
+<select id="shieldPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15">15 / page</option><option value="20">20 / page</option><option value="24" selected>24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
+<select id="shieldScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+</div>
+<div class="bar"><label class="dev-lbl" for="webPerPage">Web browser</label>
+<select id="webPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15">15 / page</option><option value="20">20 / page</option><option value="24" selected>24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
+<select id="webScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+</div>
+<div class="bar"><button id="saveTvDisplay" class="primary" disabled>Save device display</button><small id="tvDisplayStatus" role="status"></small></div>
+</form>
+</article>
 <article>
-<form id="gridDisplay"><h2>Items per page</h2>
+<form id="gridDisplay"><h2>Items per page (Media Station X)</h2>
 <div class="bar"><label for="moviesPerPage">Movies</label><select id="moviesPerPage" name="movies" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
 <div class="bar"><label for="showsPerPage">TV shows</label><select id="showsPerPage" name="shows" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
 <div class="bar"><label for="videosPerPage">Home videos</label><select id="videosPerPage" name="videos" disabled><option value="4">4</option><option value="8" selected>8</option><option value="12">12</option></select></div>
@@ -168,21 +185,49 @@ summary{cursor:pointer}
     return /Android/i.test(navigator.userAgent || "");
   }
 
+  function detectClientKey() {
+    if (isAndroidTv()) return "shield";
+    var p = "";
+    try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
+    if (p === "webos" || /Web0S|webOS/i.test(navigator.userAgent || "")) return "lg";
+    return "web";
+  }
+
+  var cachedDisplay = null;
+  function loadCachedDisplay() {
+    if (cachedDisplay) return cachedDisplay;
+    try {
+      var raw = localStorage.getItem("mediacave_client_display");
+      if (raw) cachedDisplay = JSON.parse(raw);
+    } catch (e) {}
+    return cachedDisplay;
+  }
+
+  function saveCachedDisplay(map) {
+    if (!map) return;
+    cachedDisplay = map;
+    try { localStorage.setItem("mediacave_client_display", JSON.stringify(map)); } catch (e) {}
+  }
+
   function applyScale() {
     var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
     var p = "";
     try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
     var ua = navigator.userAgent || "";
     var tv = !!(p === "webos" || p === "androidtv" || p === "android" || window.MediaCaveAndroid || /Web0S|webOS|SMART-TV|SmartTV|Tizen|Android/i.test(ua) || vw >= 1800);
+    var client = detectClientKey();
     var rootPx = 16;
-    if (isAndroidTv()) {
+    if (client === "shield") {
       rootPx = Math.max(15, Math.min(26, Math.round(vw / 54)));
-    } else if (tv) {
+    } else if (client === "lg" || tv) {
       rootPx = Math.max(24, Math.min(64, Math.round(vw / 64)));
     } else if (vw < 720) {
       rootPx = 14;
     }
-    document.documentElement.style.fontSize = rootPx + "px";
+    var map = loadCachedDisplay();
+    var pct = (map && map[client] && Number(map[client].scale_percent)) || 100;
+    var scaled = Math.max(10, Math.min(96, Math.round(rootPx * pct / 100)));
+    document.documentElement.style.fontSize = scaled + "px";
   }
 
   applyScale();
@@ -201,12 +246,148 @@ summary{cursor:pointer}
 
   var railHovered = false;
   var railPinned = false;
+  var focusedEl = null;
+  var lastMainEl = null;
+  var editingEl = null;
+  var lastKeyTime = 0;
+  var lastMouseX = -1;
+  var lastMouseY = -1;
+
   try { railPinned = localStorage.getItem("mediacave_rail_pinned") === "1"; } catch (e) {}
   if (railPinned) document.body.classList.add("rail-pinned");
 
   function updateRailState() {
-    el("rail").classList.toggle("expanded", railPinned || railHovered);
+    var inRail = !!(focusedEl && focusedEl.getAttribute("data-snav") === "rail");
+    el("rail").classList.toggle("expanded", railPinned || railHovered || inRail);
     el("rail").classList.toggle("pinned", railPinned);
+  }
+
+  function tagMainControls() {
+    var shell = document.querySelector(".settings-shell");
+    if (!shell) return;
+    var nodes = shell.querySelectorAll("button,input,select,summary,a[download]");
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].setAttribute("data-snav", "main");
+    }
+  }
+
+  function visibleGroup(group) {
+    var nodes = document.querySelectorAll('[data-snav="' + group + '"]');
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.offsetParent !== null && !n.disabled) out.push(n);
+    }
+    return out;
+  }
+
+  function clearFocused() {
+    var col = document.getElementsByClassName("s-focused");
+    for (var i = col.length - 1; i >= 0; i--) col[i].classList.remove("s-focused");
+  }
+
+  function exitEditMode() {
+    if (!editingEl) return;
+    editingEl.classList.remove("s-editing");
+    var prev = editingEl;
+    editingEl = null;
+    if (document.activeElement === prev && prev.blur) prev.blur();
+  }
+
+  function setSettingsFocus(target, fromPointer) {
+    clearFocused();
+    focusedEl = target || null;
+    if (!editingEl && document.activeElement && document.activeElement !== document.body && document.activeElement.blur) {
+      document.activeElement.blur();
+    }
+    if (!target) {
+      updateRailState();
+      return;
+    }
+    target.classList.add("s-focused");
+    var grp = target.getAttribute("data-snav");
+    if (grp === "main") lastMainEl = target;
+    updateRailState();
+    if (!fromPointer && grp === "main" && target.scrollIntoView) {
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+
+  function ensureSettingsFocus() {
+    if (focusedEl && focusedEl.offsetParent !== null && !focusedEl.disabled) return;
+    var mainList = visibleGroup("main");
+    if (mainList.length) { setSettingsFocus(mainList[0], true); return; }
+    var railList = visibleGroup("rail");
+    if (railList.length) setSettingsFocus(railList[0], true);
+  }
+
+  function focusActiveRail() {
+    var active = el("rail").querySelector(".nav-item.active") || visibleGroup("rail")[0];
+    if (active) setSettingsFocus(active, false);
+  }
+
+  function moveSettingsFocus(dir) {
+    if (!focusedEl || focusedEl.offsetParent === null || focusedEl.disabled) {
+      ensureSettingsFocus();
+      return;
+    }
+    var cur = focusedEl;
+    var grp = cur.getAttribute("data-snav");
+    if (grp === "rail") {
+      var rList = visibleGroup("rail");
+      var idx = rList.indexOf(cur);
+      if (dir === "up") { if (idx > 0) setSettingsFocus(rList[idx - 1], false); return; }
+      if (dir === "down") { if (idx >= 0 && idx + 1 < rList.length) setSettingsFocus(rList[idx + 1], false); return; }
+      if (dir === "left") return;
+      if (dir === "right") {
+        if (lastMainEl && lastMainEl.offsetParent !== null && !lastMainEl.disabled) {
+          setSettingsFocus(lastMainEl, false);
+          return;
+        }
+        var mains = visibleGroup("main");
+        if (mains.length) setSettingsFocus(mains[0], false);
+        return;
+      }
+    }
+
+    var pool = visibleGroup("main");
+    if (!pool.length) return;
+    var r = cur.getBoundingClientRect();
+    var cx = r.left + r.width / 2;
+    var cy = r.top + r.height / 2;
+    var best = null;
+    var bestScore = Infinity;
+
+    if (dir === "left" || dir === "right") {
+      for (var i = 0; i < pool.length; i++) {
+        var c = pool[i];
+        if (c === cur) continue;
+        var b = c.getBoundingClientRect();
+        var bx = b.left + b.width / 2;
+        var by = b.top + b.height / 2;
+        if (Math.abs(by - cy) > 36) continue;
+        var dx = bx - cx;
+        if (dir === "left" && dx < -6 && -dx < bestScore) { bestScore = -dx; best = c; }
+        if (dir === "right" && dx > 6 && dx < bestScore) { bestScore = dx; best = c; }
+      }
+      if (best) setSettingsFocus(best, false);
+      else if (dir === "left") focusActiveRail();
+      return;
+    }
+
+    for (var j = 0; j < pool.length; j++) {
+      var cand = pool[j];
+      if (cand === cur) continue;
+      var cb = cand.getBoundingClientRect();
+      var cbx = cb.left + cb.width / 2;
+      var cby = cb.top + cb.height / 2;
+      var dy = cby - cy;
+      var valid = (dir === "up" && dy < -10) || (dir === "down" && dy > 10);
+      if (!valid) continue;
+      var score = Math.abs(dy) * 3 + Math.abs(cbx - cx);
+      if (score < bestScore) { bestScore = score; best = cand; }
+    }
+    if (best) setSettingsFocus(best, false);
   }
 
   function renderSettingsRail(sections) {
@@ -228,8 +409,9 @@ summary{cursor:pointer}
     nav.appendChild(brand);
 
     function addItem(cfg) {
-      var btn = document.createElement("button");
-      btn.type = "button";
+      var btn = document.createElement("div");
+      btn.setAttribute("role", "button");
+      btn.setAttribute("data-snav", "rail");
       btn.className = "nav-item" + (cfg.active ? " active" : "") + (cfg.pinActive ? " pin-active" : "");
       btn.innerHTML = cfg.icon + '<span class="nav-label"></span>';
       btn.querySelector(".nav-label").textContent = cfg.label;
@@ -264,24 +446,110 @@ summary{cursor:pointer}
     updateRailState();
   }
 
-  el("rail").addEventListener("mouseenter", function () { railHovered = true; updateRailState(); });
-  el("rail").addEventListener("mouseleave", function () { railHovered = false; updateRailState(); });
+  function findSnavTarget(node) {
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute("data-snav")) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  el("rail").addEventListener("mouseenter", function () {
+    if (Date.now() - lastKeyTime < 600) return;
+    railHovered = true;
+    updateRailState();
+  });
+  el("rail").addEventListener("mouseleave", function () {
+    railHovered = false;
+    if (focusedEl && focusedEl.getAttribute("data-snav") === "rail") {
+      if (lastMainEl && lastMainEl.offsetParent !== null && !lastMainEl.disabled) {
+        setSettingsFocus(lastMainEl, true);
+        return;
+      }
+    }
+    updateRailState();
+  });
+  document.addEventListener("mousemove", function (e) {
+    if (editingEl || Date.now() - lastKeyTime < 600) return;
+    if (Math.abs(e.clientX - lastMouseX) + Math.abs(e.clientY - lastMouseY) < 18) return;
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+    var target = findSnavTarget(e.target);
+    if (!target || target.disabled || target.offsetParent === null) return;
+    if (railHovered && target.getAttribute("data-snav") !== "rail") return;
+    if (target !== focusedEl) setSettingsFocus(target, true);
+  });
+  document.addEventListener("focus", function (e) {
+    var t = e.target;
+    if (!t || !t.getAttribute || !t.getAttribute("data-snav")) return;
+    if (t.tagName === "INPUT" || t.tagName === "SELECT") {
+      editingEl = t;
+      t.classList.add("s-editing");
+      setSettingsFocus(t, true);
+    }
+  }, true);
+  document.addEventListener("blur", function (e) {
+    if (e.target === editingEl) {
+      editingEl.classList.remove("s-editing");
+      editingEl = null;
+    }
+  }, true);
+
   el("backToTv").onclick = function () { location.href = "/tv"; };
+  tagMainControls();
   renderSettingsRail({});
+  ensureSettingsFocus();
   fetch("/tv/api/bootstrap").then(function (r) { return r.ok ? r.json() : null; }).then(function (b) {
+    if (b && b.client_display) {
+      saveCachedDisplay(b.client_display);
+      applyScale();
+    }
     if (b && b.sections) renderSettingsRail(b.sections);
   }).catch(function () {});
 
   window.handleNativeBack = function () {
+    if (editingEl) {
+      exitEditMode();
+      return true;
+    }
     location.href = "/tv";
     return true;
   };
 
   document.addEventListener("keydown", function (e) {
-    var ae = document.activeElement;
-    var tag = ae && ae.tagName;
-    if (e.key === "Escape" || e.keyCode === 461 || e.keyCode === 10009 ||
-        ((e.key === "Backspace" || e.keyCode === 8) && tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA")) {
+    lastKeyTime = Date.now();
+    if (editingEl) {
+      if (e.key === "Escape" || e.keyCode === 27 || e.keyCode === 461 || e.keyCode === 10009) {
+        e.preventDefault();
+        exitEditMode();
+        return;
+      }
+      if (editingEl.tagName === "INPUT" && (e.key === "Enter" || e.keyCode === 13)) {
+        e.preventDefault();
+        exitEditMode();
+        return;
+      }
+      return;
+    }
+    if (e.key === "ArrowLeft" || e.keyCode === 37) { e.preventDefault(); moveSettingsFocus("left"); }
+    else if (e.key === "ArrowRight" || e.keyCode === 39) { e.preventDefault(); moveSettingsFocus("right"); }
+    else if (e.key === "ArrowUp" || e.keyCode === 38) { e.preventDefault(); moveSettingsFocus("up"); }
+    else if (e.key === "ArrowDown" || e.keyCode === 40) { e.preventDefault(); moveSettingsFocus("down"); }
+    else if (e.key === "Enter" || e.keyCode === 13) {
+      e.preventDefault();
+      if (!focusedEl) ensureSettingsFocus();
+      if (!focusedEl || focusedEl.disabled) return;
+      if (focusedEl.tagName === "INPUT" && focusedEl.type === "checkbox") {
+        focusedEl.checked = !focusedEl.checked;
+        if (typeof focusedEl.onchange === "function") focusedEl.onchange();
+      } else if (focusedEl.tagName === "INPUT" || focusedEl.tagName === "SELECT") {
+        editingEl = focusedEl;
+        focusedEl.classList.add("s-editing");
+        focusedEl.focus();
+      } else {
+        focusedEl.click();
+      }
+    } else if (e.key === "Escape" || e.keyCode === 27 || e.keyCode === 461 || e.keyCode === 10009 || e.key === "Backspace" || e.keyCode === 8) {
       e.preventDefault();
       location.href = "/tv";
     }
@@ -342,6 +610,7 @@ summary{cursor:pointer}
           box.type = "checkbox";
           box.checked = folder.selected;
           box.indeterminate = folder.mixed;
+          box.setAttribute("data-snav", "main");
           box.setAttribute("aria-label", "Include " + folder.path);
           box.onchange = function () {
             var rulesKeys = Object.keys(draft.rules);
@@ -355,6 +624,7 @@ summary{cursor:pointer}
           };
           var open = document.createElement("button");
           open.type = "button";
+          open.setAttribute("data-snav", "main");
           open.textContent = folder.name + " ›";
           open.onclick = function () { path = folder.path; render(); };
           row.appendChild(box);
@@ -367,6 +637,7 @@ summary{cursor:pointer}
           el("folders").appendChild(row);
         }(data.folders[i]));
       }
+      ensureSettingsFocus();
     }).catch(function (error) {
       if (turn === generation) message(error);
     });
@@ -412,6 +683,55 @@ summary{cursor:pointer}
       changeSource();
     });
   }
+
+  var tvDisplayForm = el("tvDisplay");
+  var tvIds = ["lgPerPage", "lgScale", "shieldPerPage", "shieldScale", "webPerPage", "webScale"];
+
+  function setTvDisplayControls(disabled) {
+    for (var i = 0; i < tvIds.length; i++) el(tvIds[i]).disabled = disabled;
+    el("saveTvDisplay").disabled = disabled;
+  }
+
+  function showTvDisplay(data) {
+    if (data.lg) {
+      el("lgPerPage").value = String(data.lg.per_page);
+      el("lgScale").value = String(data.lg.scale_percent);
+    }
+    if (data.shield) {
+      el("shieldPerPage").value = String(data.shield.per_page);
+      el("shieldScale").value = String(data.shield.scale_percent);
+    }
+    if (data.web) {
+      el("webPerPage").value = String(data.web.per_page);
+      el("webScale").value = String(data.web.scale_percent);
+    }
+    saveCachedDisplay(data);
+    applyScale();
+    setTvDisplayControls(false);
+    ensureSettingsFocus();
+  }
+
+  tvDisplayForm.onsubmit = function (e) {
+    e.preventDefault();
+    var status = el("tvDisplayStatus");
+    status.textContent = "";
+    setTvDisplayControls(true);
+    call("save_tv_display", {
+      lg: { per_page: Number(el("lgPerPage").value), scale_percent: Number(el("lgScale").value) },
+      shield: { per_page: Number(el("shieldPerPage").value), scale_percent: Number(el("shieldScale").value) },
+      web: { per_page: Number(el("webPerPage").value), scale_percent: Number(el("webScale").value) }
+    }).then(function (data) {
+      showTvDisplay(data);
+      status.textContent = "Saved. Applied across Web, LG TV, and Shield.";
+    }, function (error) {
+      status.textContent = error.message;
+      setTvDisplayControls(false);
+    });
+  };
+
+  call("get_tv_display").then(showTvDisplay).catch(function (error) {
+    el("tvDisplayStatus").textContent = error.message;
+  });
 
   var gridDisplay = el("gridDisplay");
   var gridSelects = Array.prototype.slice.call(gridDisplay.querySelectorAll("select"));
@@ -460,6 +780,9 @@ summary{cursor:pointer}
     el("aiModel").value = data.model;
     el("aiKey").value = "";
     el("aiKey").placeholder = data.has_key ? "Saved key" : "Enter the provider API key";
+    el("aiStatus").textContent = data.has_key
+      ? ("Connected · " + data.provider + (data.model ? " (" + data.model + ")" : ""))
+      : "Local search (no AI key saved)";
     el("aiProvider").disabled = false;
     el("saveAi").disabled = false;
   }
