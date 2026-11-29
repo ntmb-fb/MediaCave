@@ -6,6 +6,8 @@ Because the UI stays on your NAS at `http://<nas>:8090/tv`, you only install thi
 
 ## Build & 1-Time Install (No Rooting)
 
+Pre-built `buis-media-cave-shield.apk` downloads are attached to every [GitHub release](https://github.com/ntmb-fb/MediaCave/releases). Or to build from source:
+
 1. Build the APK in Android Studio (open `launchers/androidtv/` and click **Build APK**) or with Gradle:
    ```sh
    cd launchers/androidtv

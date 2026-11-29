@@ -49,21 +49,30 @@
     document.getElementById("status").textContent = "Connecting to " + base + "…";
     document.getElementById("form").style.display = "none";
     document.getElementById("err").textContent = "";
-    var xhr = new XMLHttpRequest();
-    xhr.open("GET", base + "/tv/api/bootstrap", true);
-    xhr.timeout = 4500;
-    xhr.onload = function () {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        localStorage.setItem(KEY, base);
-        location.replace(base + "/tv?platform=webos");
-      } else {
-        showForm("Server returned HTTP " + xhr.status);
-      }
-    };
-    xhr.ontimeout = xhr.onerror = function () {
+    var dest = base + "/tv?platform=webos";
+    if (typeof fetch !== "function") {
+      localStorage.setItem(KEY, base);
+      location.replace(dest);
+      return;
+    }
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
       showForm("Could not reach " + base);
-    };
-    xhr.send();
+    }, 4500);
+    fetch(base + "/tv", { mode: "no-cors", cache: "no-store" }).then(function () {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      localStorage.setItem(KEY, base);
+      location.replace(dest);
+    }, function () {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      showForm("Could not reach " + base);
+    });
   }
 
   document.getElementById("form").onsubmit = function (e) {

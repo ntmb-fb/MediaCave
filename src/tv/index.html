@@ -31,8 +31,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
 .ambient img.show{opacity:1;transform:scale(1)}
 .ambient::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,10,15,.96) 0%,rgba(8,10,15,.72) 45%,rgba(8,10,15,.25) 100%),linear-gradient(180deg,rgba(8,10,15,.22) 0%,rgba(8,10,15,.58) 56%,var(--bg) 94%)}
 
-.rail{position:relative;z-index:20;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:var(--glass);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .28s var(--ease);flex-shrink:0;overflow:hidden}
-.rail.expanded{width:236px}
+.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:24px 12px;display:flex;flex-direction:column;gap:8px;background:rgba(11,15,23,.92);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-right:1px solid var(--border);transition:width .24s var(--ease),box-shadow .24s var(--ease);flex-shrink:0;overflow:hidden}
+.rail.expanded{width:244px;box-shadow:18px 0 48px rgba(0,0,0,.68)}
 .brand{display:flex;align-items:center;gap:14px;padding:10px 12px 20px;white-space:nowrap}
 .brand-mark{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--gold),var(--gold-deep));display:flex;align-items:center;justify-content:center;color:#111;font-weight:900;font-size:18px;flex-shrink:0;box-shadow:0 6px 22px rgba(245,181,61,.35)}
 .brand-name{font-size:17px;font-weight:800;letter-spacing:-.03em;opacity:0;transition:opacity .2s var(--ease)}
@@ -45,7 +45,7 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
 .nav-item.focused,.nav-item:hover{color:#111;background:var(--gold);transform:translateX(2px)}
 .nav-spacer{flex:1}
 
-.main{position:relative;z-index:10;flex:1;height:100vh;overflow-y:auto;overflow-x:hidden;padding:30px 44px 70px;scroll-behavior:smooth}
+.main{position:relative;z-index:10;flex:1;margin-left:var(--rail-w);height:100vh;overflow-y:auto;overflow-x:hidden;padding:30px 44px 70px;scroll-behavior:smooth}
 .hero{min-height:54vh;display:flex;flex-direction:column;justify-content:flex-end;padding:24px 0 32px;max-width:780px}
 .hero-kicker{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);margin-bottom:10px}
 .hero-title{font-size:clamp(32px,4.2vw,56px);font-weight:800;letter-spacing:-.035em;line-height:1.05;margin-bottom:12px;text-shadow:0 4px 28px rgba(0,0,0,.7)}
@@ -230,6 +230,10 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     askPoll: null,
     layer: "main",
     focusedEl: null,
+    lastMainEl: null,
+    railHovered: false,
+    lastMouseX: -1,
+    lastMouseY: -1,
     bgSlot: 0,
     bgUrl: "",
     playerMeta: null,
@@ -324,13 +328,32 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     next.src = url;
   }
 
+  function updateRailExpanded() {
+    var inRail = !!(state.focusedEl && state.focusedEl.getAttribute("data-nav") === "rail");
+    el("rail").classList.toggle("expanded", state.layer === "main" && (inRail || state.railHovered));
+  }
+
+  function visibleInGroup(group) {
+    var nodes = document.querySelectorAll('[data-nav="' + group + '"]');
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].offsetParent !== null) out.push(nodes[i]);
+    }
+    return out;
+  }
+
   function setFocus(target) {
     if (state.focusedEl) state.focusedEl.classList.remove("focused");
     state.focusedEl = target || null;
-    if (!target) return;
+    if (!target) {
+      updateRailExpanded();
+      return;
+    }
     target.classList.add("focused");
-    el("rail").classList.toggle("expanded", target.getAttribute("data-nav") === "rail");
-    if (target.scrollIntoView) {
+    var nav = target.getAttribute("data-nav");
+    if (nav === "main") state.lastMainEl = target;
+    updateRailExpanded();
+    if (nav !== "rail" && target.scrollIntoView) {
       target.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
     }
     if (target.dataset && target.dataset.bg) {
@@ -379,11 +402,47 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     var r = cur.getBoundingClientRect();
     var cx = r.left + r.width / 2;
     var cy = r.top + r.height / 2;
+
+    if (state.layer === "main" && cur.getAttribute("data-nav") === "rail") {
+      var railItems = visibleInGroup("rail");
+      var idx = railItems.indexOf(cur);
+      if (dir === "up") {
+        if (idx > 0) setFocus(railItems[idx - 1]);
+        return;
+      }
+      if (dir === "down") {
+        if (idx >= 0 && idx + 1 < railItems.length) setFocus(railItems[idx + 1]);
+        return;
+      }
+      if (dir === "left") return;
+      if (dir === "right") {
+        if (state.lastMainEl && state.lastMainEl.offsetParent !== null && el("main").contains(state.lastMainEl)) {
+          setFocus(state.lastMainEl);
+          return;
+        }
+        var mainCands = visibleInGroup("main");
+        var nearest = null;
+        var nearestScore = Infinity;
+        for (var m = 0; m < mainCands.length; m++) {
+          var mb = mainCands[m].getBoundingClientRect();
+          var mby = mb.top + mb.height / 2;
+          var mScore = Math.abs(mby - cy) * 2.4 + Math.max(0, mb.left);
+          if (mScore < nearestScore) {
+            nearestScore = mScore;
+            nearest = mainCands[m];
+          }
+        }
+        if (nearest) setFocus(nearest);
+        return;
+      }
+    }
+
+    var pool = (state.layer === "main") ? visibleInGroup("main") : list;
     var best = null;
     var bestScore = Infinity;
 
-    for (var i = 0; i < list.length; i++) {
-      var cand = list[i];
+    for (var i = 0; i < pool.length; i++) {
+      var cand = pool[i];
       if (cand === cur) continue;
       var b = cand.getBoundingClientRect();
       var bx = b.left + b.width / 2;
@@ -398,8 +457,11 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
       else if (dir === "down" && dy > 4) { valid = true; primary = dy; cross = Math.abs(dx); }
       if (!valid) continue;
 
-      var sameGroup = cur.getAttribute("data-nav") === cand.getAttribute("data-nav");
-      var score = primary + cross * 2.4 + (sameGroup ? 0 : 120);
+      if ((dir === "left" || dir === "right") && cross > Math.max(r.height, b.height) * 0.9) {
+        if (state.layer === "main" && dir === "left") continue;
+      }
+
+      var score = primary + cross * 2.4;
       if ((dir === "left" || dir === "right") && cross > Math.max(r.height, b.height) * 1.15) {
         score += 10000;
       }
@@ -408,7 +470,14 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
         best = cand;
       }
     }
-    if (best) setFocus(best);
+    if (best) {
+      setFocus(best);
+      return;
+    }
+    if (state.layer === "main" && dir === "left") {
+      var activeRail = el("rail").querySelector(".nav-item.active") || visibleInGroup("rail")[0];
+      if (activeRail && activeRail.offsetParent !== null) setFocus(activeRail);
+    }
   }
 
   function renderRail() {
@@ -683,6 +752,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
       }
       state.currentDetail = d;
       state.layer = "overlay";
+      state.railHovered = false;
+      updateRailExpanded();
       renderDetailsOverlay(false);
     }).catch(function () { toast("Could not load details."); });
   }
@@ -836,6 +907,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
   function openWebPlayer(d) {
     state.playerMeta = d;
     state.layer = "player";
+    state.railHovered = false;
+    updateRailExpanded();
     var v = el("video");
     v.innerHTML = "";
     var subs = d.subtitles || [];
@@ -995,6 +1068,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
 
   function openAskModal() {
     state.layer = "overlay";
+    state.railHovered = false;
+    updateRailExpanded();
     renderAskOverlay();
     startAskQrSession();
   }
@@ -1223,6 +1298,8 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     state.lbItems = items;
     state.lbIndex = idx;
     state.layer = "lightbox";
+    state.railHovered = false;
+    updateRailExpanded();
     el("lightbox").classList.add("open");
     renderLightboxFrame();
     if (autoSlide) toggleSlideshow();
@@ -1338,8 +1415,31 @@ button,input{font:inherit;color:inherit;background:none;border:0;outline:none}
     }
   });
 
+  el("rail").addEventListener("mouseenter", function () {
+    if (state.layer !== "main") return;
+    state.railHovered = true;
+    updateRailExpanded();
+  });
+  el("rail").addEventListener("mouseleave", function () {
+    state.railHovered = false;
+    if (state.layer === "main" && state.focusedEl && state.focusedEl.getAttribute("data-nav") === "rail") {
+      var fallback = (state.lastMainEl && state.lastMainEl.offsetParent !== null && el("main").contains(state.lastMainEl))
+        ? state.lastMainEl
+        : document.querySelector('#main [data-nav="main"]');
+      if (fallback && fallback.offsetParent !== null) {
+        setFocus(fallback);
+        return;
+      }
+    }
+    updateRailExpanded();
+  });
+
   document.addEventListener("mousemove", function (e) {
+    if (e.clientX === state.lastMouseX && e.clientY === state.lastMouseY) return;
+    state.lastMouseX = e.clientX;
+    state.lastMouseY = e.clientY;
     var target = e.target && e.target.closest ? e.target.closest("[data-nav]") : null;
+    if (state.railHovered && target && target.getAttribute("data-nav") !== "rail") return;
     if (target && target !== state.focusedEl) setFocus(target);
   });
 

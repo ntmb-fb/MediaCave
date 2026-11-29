@@ -6,9 +6,11 @@ Because the UI itself is served from `http://<nas>:8090/tv`, you only sideload t
 
 ## 1-Time Install (No Rooting)
 
+Pre-built `com.buimediacave.tv_1.0.0_all.ipk` packages are attached to every [GitHub release](https://github.com/ntmb-fb/MediaCave/releases) (or you can install from this folder).
+
 1. On your LG C1, open the **LG Content Store**, install **Developer Mode**, sign in with a free LG developer account, and turn **Dev Mode Status** ON (plus **Key Server** ON).
 2. On your computer, open **webOS Dev Manager** and connect to your TV using its IP + passphrase.
-3. Click **Install from folder / Build `.ipk`** and select this directory (`launchers/webos/`).
+3. Click **Install** and pick the downloaded `com.buimediacave.tv_1.0.0_all.ipk` from GitHub Releases (or **Install from folder** on `launchers/webos/`).
    - Or via LG webOS CLI:
      ```sh
      ares-package launchers/webos

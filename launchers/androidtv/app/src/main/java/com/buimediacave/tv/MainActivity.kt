@@ -11,6 +11,8 @@ import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -75,11 +77,13 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onReceivedError(
                     view: WebView?,
-                    errorCode: Int,
-                    description: String?,
-                    failingUrl: String?
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
                 ) {
-                    runOnUiThread { promptServerUrl("Could not connect: $description") }
+                    if (request?.isForMainFrame == true) {
+                        val desc = error?.description?.toString() ?: "Connection error"
+                        runOnUiThread { promptServerUrl("Could not connect: $desc") }
+                    }
                 }
             }
             addJavascriptInterface(JsBridge(), "MediaCaveAndroid")
@@ -122,9 +126,11 @@ class MainActivity : AppCompatActivity() {
             promptServerUrl()
             return true
         }
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-            webView.evaluateJavascript("window.handleNativeBack && window.handleNativeBack();") { res ->
-                if (res != "true") finish()
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                webView.evaluateJavascript("window.handleNativeBack && window.handleNativeBack();") { res ->
+                    if (res != "true") finish()
+                }
             }
             return true
         }

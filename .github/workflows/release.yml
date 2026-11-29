@@ -34,15 +34,46 @@ jobs:
           cp README.md dist/package/
           cp examples/pilot.json examples/make-pilot-media.sh examples/mediacave-settings-mcp.mjs dist/package/examples/
           tar -czf "dist/$archive" -C dist/package bui-media-cave README.md examples
-          (cd dist && sha256sum "$archive" > SHA256SUMS)
+
+      - name: Build LG webOS launcher (.ipk)
+        run: |
+          rm -rf dist/webos-stage
+          mkdir -p dist/webos-stage
+          cp launchers/webos/appinfo.json launchers/webos/index.html launchers/webos/icon.png launchers/webos/largeIcon.png dist/webos-stage/
+          npx --yes --package @webos-tools/cli ares-package dist/webos-stage -o dist
+          test -f dist/com.buimediacave.tv_1.0.0_all.ipk
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build NVIDIA Shield Android TV launcher (.apk)
+        working-directory: launchers/androidtv
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../../dist/buis-media-cave-shield.apk
+          test -f ../../dist/buis-media-cave-shield.apk
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          archive="mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz"
+          (cd dist && sha256sum "$archive" com.buimediacave.tv_1.0.0_all.ipk buis-media-cave-shield.apk > SHA256SUMS)
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" \
-              "dist/mediacave-${GITHUB_REF_NAME}-linux-amd64.tar.gz" dist/SHA256SUMS \
+              "dist/$archive" \
+              dist/com.buimediacave.tv_1.0.0_all.ipk \
+              dist/buis-media-cave-shield.apk \
+              dist/SHA256SUMS \
               --verify-tag --title "MediaCave $GITHUB_REF_NAME" --generate-notes
           fi
 
