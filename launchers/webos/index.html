@@ -28,6 +28,9 @@
 </div>
 <script>
 (function () {
+  document.addEventListener("webOSRelaunch", function () {
+    try { if (window.PalmSystem && window.PalmSystem.activate) window.PalmSystem.activate(); } catch (e) {}
+  });
   var KEY = "mediacave_server_url";
   var DEFAULT_URL = "http://192.168.8.26:8090";
   var saved = (localStorage.getItem(KEY) || DEFAULT_URL).replace(/\/+$/, "");

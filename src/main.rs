@@ -10,6 +10,7 @@ mod importer;
 mod lg_devmode;
 mod mcp;
 mod media_command;
+mod mediainfo;
 mod personal;
 mod series;
 mod settings;

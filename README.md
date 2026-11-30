@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.3`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.4`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -73,13 +73,13 @@ For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, 
 MediaCave scans the mounted folders at startup and on the schedule configured under **Library settings → Performance** (every 30 minutes by default).
 Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
 You can also tune the library rescan interval and preview worker concurrency in **Library settings → Performance** to keep NAS CPU and memory usage low.
-MediaCave limits each home-video or photo preview to 60 seconds and does not run `ffmpeg`/`ffprobe` on movies or TV series.
+MediaCave limits each home-video or photo preview to 60 seconds. For a movie or TV episode, it runs the `ffprobe` bundled in the image only when you select **Media info**. `ffprobe` reads the file header at low priority, stops after 20 seconds, and the result is cached in the state volume.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 Media Station X opens **Home**. Select **Resume** to continue the featured title.
 **Continue Watching** includes movies and episodes with saved progress.
 **Recently Added** shows the eight latest movies by import date.
 The title details show subtitle badges when captions are available.
-Select **Media info** to see the file, container, size, and available subtitle tracks.
+Select **Media info** to see the file, container, size, video resolution and codec, audio tracks, and embedded and sidecar subtitle tracks.
 
 On the LG or Shield, select **Ask MediaCave**, then **Speak or type**.
 Select the microphone on the TV keyboard if it is available. Speak a movie title or type it.

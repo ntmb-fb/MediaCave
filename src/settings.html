@@ -169,6 +169,10 @@ summary{cursor:pointer}
 
   function el(id) { return document.getElementById(id); }
 
+  document.addEventListener("webOSRelaunch", function () {
+    try { if (window.PalmSystem && window.PalmSystem.activate) window.PalmSystem.activate(); } catch (e) {}
+  });
+
   function clearEl(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
   }

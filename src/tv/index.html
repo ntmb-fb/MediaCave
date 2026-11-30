@@ -127,7 +127,8 @@ body.rail-pinned .main{margin-left:13rem}
 .detail-credits strong{color:var(--text);font-weight:650}
 .info-box{margin-top:0.9rem;padding:0.85rem 1.05rem;border-radius:0.6rem;background:rgba(16,20,29,.96);border:1px solid var(--border);display:grid;grid-gap:0.45rem;gap:0.45rem;max-width:34rem}
 .info-row{display:flex;font-size:0.82rem}
-.info-row span:first-child{color:var(--muted);min-width:5.5rem;margin-right:0.7rem}
+.info-row span:first-child{color:var(--muted);min-width:7.5rem;margin-right:0.7rem}
+.info-row span:last-child{overflow-wrap:anywhere}
 
 .season-tabs{display:flex;flex-wrap:wrap;margin:1rem 0 0.75rem}
 .season-tabs>*{margin-right:0.5rem;margin-bottom:0.4rem}
@@ -247,6 +248,9 @@ body.rail-pinned .main{margin-left:13rem}
     search: "",
     movies: [],
     moviePage: 0,
+    movieSeq: 0,
+    moviesKey: "",
+    mediaInfo: {},
     shows: [],
     showPage: 0,
     cardMap: {},
@@ -300,6 +304,10 @@ body.rail-pinned .main{margin-left:13rem}
   };
 
   function el(id) { return document.getElementById(id); }
+
+  document.addEventListener("webOSRelaunch", function () {
+    try { if (window.PalmSystem && window.PalmSystem.activate) window.PalmSystem.activate(); } catch (e) {}
+  });
 
   function esc(str) {
     return String(str == null ? "" : str)
@@ -544,6 +552,8 @@ body.rail-pinned .main{margin-left:13rem}
   }
 
   function setFocus(target, fromPointer) {
+    var editing = document.activeElement;
+    if (fromPointer && target && editing && editing.tagName === "INPUT" && editing !== target) return;
     clearAllFocused(target || null);
     state.focusedEl = target || null;
     if (!target) {
@@ -918,10 +928,28 @@ body.rail-pinned .main{margin-left:13rem}
 
   function loadMovies(keepInput) {
     var qs = "?sort=" + encodeURIComponent(state.sort) + "&q=" + encodeURIComponent(state.search);
+    var seq = ++state.movieSeq;
     api("/tv/api/movies" + qs).then(function (data) {
-      state.movies = data.items || [];
-      if (keepInput && el("moviesBody")) renderMoviesResults(false);
-      else renderMovies(false);
+      if (seq !== state.movieSeq) return;
+      var items = data.items || [];
+      var key = items.map(function (m) { return m.id; }).join(",");
+      var same = key === state.moviesKey;
+      state.movies = items;
+      state.moviesKey = key;
+      if (keepInput && el("moviesBody")) {
+        if (same) return;
+        var inp = el("movieSearch");
+        var wasActive = !!inp && document.activeElement === inp;
+        var s0 = 0, s1 = 0;
+        if (wasActive) { try { s0 = inp.selectionStart; s1 = inp.selectionEnd; } catch (e) {} }
+        renderMoviesResults(false);
+        if (wasActive && document.activeElement !== inp) {
+          inp.focus();
+          try { inp.setSelectionRange(s0, s1); } catch (e) {}
+        }
+      } else {
+        renderMovies(false);
+      }
     }).catch(function () { toast("Could not load movies."); });
   }
 
@@ -1177,7 +1205,7 @@ body.rail-pinned .main{margin-left:13rem}
     }
   }
 
-  function renderDetailsOverlay(showInfo) {
+  function renderDetailsOverlay(showInfo, focusId) {
     var d = state.currentDetail;
     var pills = [];
     if (d.year) pills.push('<span class="pill gold">' + esc(d.year) + "</span>");
@@ -1226,7 +1254,11 @@ body.rail-pinned .main{margin-left:13rem}
         refreshCurrentView();
       }).catch(function () { toast("Failed to update watched status."); });
     };
-    el("detInfoBtn").onclick = function () { renderDetailsOverlay(!showInfo); };
+    el("detInfoBtn").onclick = function () {
+      var turningOn = !showInfo;
+      renderDetailsOverlay(turningOn, "detInfoBtn");
+      if (turningOn && !state.mediaInfo[d.id]) loadMediaInfo(d.id);
+    };
     if (el("detFetchTmdb")) {
       el("detFetchTmdb").onclick = function () {
         var btn = this;
@@ -1259,7 +1291,78 @@ body.rail-pinned .main{margin-left:13rem}
         });
       };
     }
-    setFocus(el("detPlay") || el("detClose"));
+    setFocus(el(focusId) || el("detPlay") || el("detClose"));
+  }
+
+  var CODEC_NAMES = {
+    h264: "H.264", hevc: "HEVC (H.265)", av1: "AV1", vp9: "VP9", mpeg4: "MPEG-4", mpeg2video: "MPEG-2", vc1: "VC-1",
+    ac3: "AC-3", eac3: "E-AC-3", dts: "DTS", truehd: "TrueHD", aac: "AAC", flac: "FLAC", opus: "Opus", mp3: "MP3", vorbis: "Vorbis", pcm_s16le: "PCM",
+    subrip: "SubRip", ass: "ASS", ssa: "SSA", webvtt: "WebVTT", mov_text: "MP4 text", hdmv_pgs_subtitle: "PGS (image)", dvd_subtitle: "VobSub (image)", dvb_subtitle: "DVB (image)"
+  };
+
+  function codecName(c) { return CODEC_NAMES[c] || (c ? String(c).toUpperCase() : "?"); }
+
+  function langName(l) {
+    var map = { eng: "English", dan: "Danish", vie: "Vietnamese", chi: "Chinese", zho: "Chinese", jpn: "Japanese", kor: "Korean", fre: "French", fra: "French", ger: "German", deu: "German", spa: "Spanish", ita: "Italian", swe: "Swedish", nor: "Norwegian", und: "Unknown" };
+    return l ? (map[l] || l) : "Unknown";
+  }
+
+  function fmtKbps(bps) { return bps ? Math.round(bps / 1000) + " kb/s" : ""; }
+
+  function infoRow(label, value) {
+    return '<div class="info-row"><span>' + esc(label) + "</span><span>" + esc(value) + "</span></div>";
+  }
+
+  function renderProbeRows(mi) {
+    if (mi === "loading") return infoRow("Streams", "Probing file…");
+    if (!mi || mi.error) return infoRow("Streams", "Could not read media info.");
+    var html = "";
+    var v = mi.video;
+    if (v) {
+      var parts = [];
+      if (v.width && v.height) parts.push(v.width + "×" + v.height);
+      parts.push(codecName(v.codec) + (v.profile ? " (" + v.profile + ")" : ""));
+      if (v.fps) parts.push(v.fps + " fps");
+      if (v.bit_depth) parts.push(v.bit_depth + "-bit");
+      if (v.hdr) parts.push("HDR");
+      html += infoRow("Video", parts.join(" · "));
+    }
+    var audio = mi.audio || [];
+    if (!audio.length) html += infoRow("Audio", "None");
+    for (var i = 0; i < audio.length; i++) {
+      var a = audio[i];
+      var ap = [langName(a.language), codecName(a.codec) + (a.layout ? " " + a.layout : "")];
+      if (a.bit_rate) ap.push(fmtKbps(a.bit_rate));
+      if (a.title) ap.push(a.title);
+      if (a.default) ap.push("default");
+      html += infoRow(i === 0 ? "Audio" : "", ap.join(" · "));
+    }
+    var subs = mi.subtitles || [];
+    if (!subs.length) html += infoRow("Embedded subs", "None");
+    for (var j = 0; j < subs.length; j++) {
+      var s = subs[j];
+      var sp = [langName(s.language), codecName(s.codec)];
+      if (s.title) sp.push(s.title);
+      if (s.forced) sp.push("forced");
+      if (s.default) sp.push("default");
+      html += infoRow(j === 0 ? "Embedded subs" : "", sp.join(" · "));
+    }
+    if (mi.duration_seconds) html += infoRow("Duration", fmtTime(mi.duration_seconds));
+    if (mi.bit_rate) html += infoRow("Bitrate", fmtKbps(mi.bit_rate));
+    return html;
+  }
+
+  function loadMediaInfo(id) {
+    state.mediaInfo[id] = "loading";
+    api("/tv/api/media-info/" + encodeURIComponent(id)).then(function (mi) {
+      state.mediaInfo[id] = mi;
+    }).catch(function () {
+      state.mediaInfo[id] = { error: "failed" };
+    }).then(function () {
+      if (state.layer === "overlay" && state.currentDetail && state.currentDetail.id === id && el("detInfoBtn")) {
+        renderDetailsOverlay(true, "detInfoBtn");
+      }
+    });
   }
 
   function renderMediaInfoBox(d) {
@@ -1267,10 +1370,11 @@ body.rail-pinned .main{margin-left:13rem}
       ? d.subtitles.map(function (s) { return s.label; }).join(", ")
       : "None";
     return '<div class="info-box">' +
-      '<div class="info-row"><span>File</span><span>' + esc(d.file_name) + "</span></div>" +
-      '<div class="info-row"><span>Container</span><span>' + esc(d.container) + (d.file_size_bytes ? " · " + esc(fmtSize(d.file_size_bytes)) : "") + "</span></div>" +
-      '<div class="info-row"><span>Subtitles</span><span>' + esc(subsText) + "</span></div>" +
-      (d.tmdb_id ? '<div class="info-row"><span>TMDB</span><span>#' + esc(d.tmdb_id) + "</span></div>" : "") +
+      infoRow("File", d.file_name) +
+      infoRow("Container", (d.container || "") + (d.file_size_bytes ? " · " + fmtSize(d.file_size_bytes) : "")) +
+      renderProbeRows(state.mediaInfo[d.id]) +
+      infoRow("Subtitle files", subsText) +
+      (d.tmdb_id ? infoRow("TMDB", "#" + d.tmdb_id) : "") +
       "</div>";
   }
 
@@ -1912,6 +2016,8 @@ body.rail-pinned .main{margin-left:13rem}
   }
 
   document.addEventListener("mousemove", function (e) {
+    var ae0 = document.activeElement;
+    if (ae0 && ae0.tagName === "INPUT") return;
     if (Date.now() - state.lastKeyTime < 600) return;
     if (Math.abs(e.clientX - state.lastMouseX) + Math.abs(e.clientY - state.lastMouseY) < 18) return;
     state.lastMouseX = e.clientX;

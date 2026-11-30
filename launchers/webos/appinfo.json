@@ -1,6 +1,6 @@
 {
   "id": "com.buimediacave.tv",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "vendor": "Bui's Media Cave",
   "type": "web",
   "main": "index.html",
@@ -9,7 +9,7 @@
   "largeIcon": "largeIcon.png",
   "resolution": "1920x1080",
   "transparent": false,
-  "handlesRelaunch": true,
+  "handlesRelaunch": false,
   "disableBackHistoryAPI": true,
   "bgColor": "#080a0f",
   "iconColor": "#f5b53d"

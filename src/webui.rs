@@ -29,6 +29,7 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
         .route("/tv/api/shows", get(shows))
         .route("/tv/api/shows/{id}", get(show_details))
         .route("/tv/api/details/{id}", get(details))
+        .route("/tv/api/media-info/{id}", get(media_info))
         .route("/tv/api/progress/{id}", post(progress))
         .route("/tv/api/watched/{kind}/{id}", post(watched))
         .route("/tv/api/fetch-subtitles/{id}", post(fetch_subtitles))
@@ -454,6 +455,53 @@ fn build_subtitles_list(app: &Pilot, files: &catalog::MovieFiles, id: &str) -> V
             })
         })
         .collect()
+}
+
+static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
+    let meta = tokio::fs::metadata(&video)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let size = meta.len() as i64;
+    let mtime = std::os::unix::fs::MetadataExt::mtime(&meta);
+    let cached: Option<String> = tokio::task::block_in_place(|| {
+        app.database()
+            .query_row(
+                "SELECT info FROM media_probe WHERE movie_id=?1 AND size=?2 AND mtime=?3",
+                params![id, size, mtime],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    });
+    if let Some(info) = cached.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        return Ok(Json(info));
+    }
+    let _permit = PROBES
+        .acquire()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let probed = tokio::task::spawn_blocking(move || crate::mediainfo::probe(&video))
+        .await
+        .map_err(internal)?;
+    match probed {
+        Ok(info) => {
+            tokio::task::block_in_place(|| {
+                let _ = app.database().execute(
+                    "INSERT OR REPLACE INTO media_probe(movie_id,size,mtime,info) VALUES(?1,?2,?3,?4)",
+                    params![id, size, mtime, info.to_string()],
+                );
+            });
+            Ok(Json(info))
+        }
+        Err(e) => {
+            eprintln!("Media info for {id}: {e}");
+            Ok(Json(json!({"error": "Could not read media info."})))
+        }
+    }
 }
 
 async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {

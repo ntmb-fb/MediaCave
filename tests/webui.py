@@ -13,7 +13,7 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
@@ -293,6 +293,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Next →".encode() in html and b"moviePage" in html
         assert b'<div role="button" class="' in html and b'<button class="card' not in html
         assert b"movieMic" in html
+        assert b"media-info" in html and b"Probing file" in html
         assert b"save_tv_display" in settings_html and b"s-focused" in settings_html
         tv_disp0 = post_json(base + "/settings/api/get_tv_display", {})
         assert tv_disp0["lg"]["per_page"] == 15 and tv_disp0["shield"]["per_page"] == 24 and tv_disp0["web"]["per_page"] == 24
@@ -398,6 +399,21 @@ with tempfile.TemporaryDirectory() as tmp:
         langs = {s["lang"] for s in res["subtitles"]}
         assert langs == {"en", "vi"}
         assert call(base + f"/media/subtitle/{matrix['id']}/vi.vtt")[2].startswith(b"WEBVTT")
+
+        # Media info runs ffprobe on demand, is cached, and rejects unknown titles
+        mi = get_json(f"{base}/tv/api/media-info/{matrix['id']}")
+        assert mi["video"]["width"] > 0 and mi["video"]["height"] > 0
+        assert isinstance(mi["audio"], list) and isinstance(mi["subtitles"], list)
+        assert get_json(f"{base}/tv/api/media-info/{matrix['id']}") == mi
+        two = get_json(f"{base}/tv/api/media-info/two-tracks")
+        assert two["video"]["height"] == 360 and two["video"]["width"] == 640
+        assert {a["codec"] for a in two["audio"]} == {"ac3", "dts"}
+        assert len(two["subtitles"]) >= 1 and two["subtitles"][0]["language"] == "eng"
+        try:
+            call(base + "/tv/api/media-info/no-such-movie")
+            raise AssertionError("unknown media-info id must fail")
+        except HTTPError as err:
+            assert err.code == 404
 
         # Mark watched clears resume position
         post_json(f"{base}/tv/api/watched/video/{matrix['id']}", {"watched": True})

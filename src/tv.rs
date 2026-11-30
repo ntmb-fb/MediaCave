@@ -252,6 +252,7 @@ pub async fn serve(
     crate::settings::init(&db)?;
     crate::assistant::init(&db)?;
     crate::lg_devmode::init(&db)?;
+    crate::mediainfo::init(&db)?;
     for (root, kind) in [(film.as_ref(), "film"), (series.as_ref(), "series")] {
         let Some(root) = root else { continue };
         let ignore = library
