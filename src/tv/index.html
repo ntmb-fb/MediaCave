@@ -109,6 +109,8 @@ body.rail-pinned .main{margin-left:13rem}
 .card.focused .card-title{color:var(--gold)}
 .card-title{font-size:0.88rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 0.15rem;margin-bottom:0.12rem}
 .card-sub{font-size:0.74rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 0.15rem}
+.movie-tile{min-width:0;display:flex;flex-direction:column;align-items:stretch}
+.tile-details.btn{width:100%;margin-top:auto;justify-content:center;font-size:0.74rem}
 .badge-watched{position:absolute;top:0.38rem;right:0.38rem;width:1.4rem;height:1.4rem;border-radius:99px;background:rgba(12,16,24,.94);border:2px solid rgba(245,181,61,.7);color:var(--gold);display:flex;align-items:center;justify-content:center;font-size:0.78rem;font-weight:800}
 .prog-track{position:absolute;left:0;right:0;bottom:0;height:0.28rem;background:rgba(0,0,0,.75)}
 .prog-fill{height:100%;background:var(--gold)}
@@ -149,6 +151,13 @@ body.rail-pinned .main{margin-left:13rem}
 .osd-bar{width:100%;height:0.45rem;border-radius:99px;background:rgba(255,255,255,.24);overflow:hidden;cursor:pointer;margin:0.7rem 0}
 .osd-bar-fill{height:100%;background:var(--gold);width:0%}
 .osd-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.track-menu{position:absolute;top:0;right:0;bottom:0;left:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62)}
+.track-menu.open{display:flex}
+.track-panel{width:26rem;max-width:90vw;padding:1rem;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+.track-panel h2{margin:0 0 0.65rem;font-size:1.15rem}
+.track-list{max-height:55vh;overflow:auto;padding:0.15rem}
+.track-option.btn{display:flex;width:100%;justify-content:space-between;text-align:left;white-space:normal;margin:0 0 0.4rem}
+.track-selected{color:var(--gold);margin-left:0.65rem}
 .next-up{position:absolute;right:1.9rem;bottom:5rem;background:rgba(14,18,27,.96);border:3px solid var(--gold);border-radius:0.65rem;padding:0.85rem 1.05rem;max-width:17rem;display:none}
 .next-up.show{display:block}
 
@@ -206,8 +215,8 @@ body.rail-pinned .main{margin-left:13rem}
           <span id="osdTime" style="margin-left:0.6rem;color:#dce3ee;font-variant-numeric:tabular-nums">0:00 / 0:00</span>
         </div>
         <div class="btn-row">
-          <div role="button" id="osdSubBtn" class="btn" data-nav="player">Subtitles: Off</div>
-          <div role="button" id="osdAudioBtn" class="btn" data-nav="player" style="display:none">Audio</div>
+          <div role="button" id="osdSubBtn" class="btn" data-nav="player" aria-haspopup="dialog">Subtitles: Off</div>
+          <div role="button" id="osdAudioBtn" class="btn" data-nav="player" aria-haspopup="dialog" style="display:none">Audio</div>
         </div>
       </div>
     </div>
@@ -218,6 +227,13 @@ body.rail-pinned .main{margin-left:13rem}
     <div class="btn-row">
       <div role="button" id="nextUpPlay" class="btn primary" data-nav="player">Play Next</div>
       <div role="button" id="nextUpCancel" class="btn" data-nav="player">Cancel</div>
+    </div>
+  </div>
+  <div id="trackMenu" class="track-menu" role="dialog" aria-modal="true" aria-labelledby="trackMenuTitle">
+    <div class="track-panel">
+      <h2 id="trackMenuTitle"></h2>
+      <div id="trackChoices" class="track-list" role="radiogroup" aria-labelledby="trackMenuTitle"></div>
+      <div role="button" id="trackCancel" class="btn" data-nav="player">Back</div>
     </div>
   </div>
 </section>
@@ -282,8 +298,8 @@ body.rail-pinned .main{margin-left:13rem}
     playerMeta: null,
     progressTimer: null,
     osdTimer: null,
+    trackMenuButton: null,
     subIndex: -1,
-    audioIndex: 0,
     nextTimer: null,
     lbItems: [],
     lbIndex: 0,
@@ -529,6 +545,14 @@ body.rail-pinned .main{margin-left:13rem}
       if (rl < row.scrollLeft + 24) row.scrollLeft = Math.max(0, rl - 24);
       else if (rl + rw > row.scrollLeft + cw - 24) row.scrollLeft = rl + rw - cw + 24;
     }
+    if (state.trackMenuButton && el("trackChoices").contains(target)) {
+      var list = el("trackChoices");
+      var listRect = list.getBoundingClientRect();
+      var itemRect = target.getBoundingClientRect();
+      if (itemRect.top < listRect.top) list.scrollTop += itemRect.top - listRect.top;
+      else if (itemRect.bottom > listRect.bottom) list.scrollTop += itemRect.bottom - listRect.bottom;
+      return;
+    }
     var scroller = (state.layer === "overlay") ? el("overlay") : el("main");
     if (!scroller || !scroller.contains(target)) return;
     var sr = scroller.getBoundingClientRect();
@@ -588,7 +612,9 @@ body.rail-pinned .main{margin-left:13rem}
   function currentCandidates() {
     var layer = state.layer;
     var nodes;
-    if (layer === "player" || layer === "lightbox" || layer === "overlay") {
+    if (layer === "player" && state.trackMenuButton) {
+      nodes = el("trackMenu").querySelectorAll('[data-nav="player"]');
+    } else if (layer === "player" || layer === "lightbox" || layer === "overlay") {
       nodes = document.querySelectorAll("#" + layer + ' [data-nav="' + layer + '"]');
     } else {
       nodes = document.querySelectorAll('[data-nav="rail"], #main [data-nav="main"]');
@@ -621,6 +647,13 @@ body.rail-pinned .main{margin-left:13rem}
     var cur = state.focusedEl;
     if (!cur || cur.offsetParent === null) {
       ensureFocus();
+      return;
+    }
+    if (state.layer === "player" && state.trackMenuButton) {
+      var options = currentCandidates();
+      var selected = options.indexOf(cur);
+      var step = dir === "up" ? -1 : dir === "down" ? 1 : 0;
+      if (step && options[selected + step]) setFocus(options[selected + step]);
       return;
     }
 
@@ -817,7 +850,7 @@ body.rail-pinned .main{margin-left:13rem}
     return '<div class="' + cls + '">' + parts.join('<span class="orig-sep"> · </span>') + "</div>";
   }
 
-  function cardHtml(item, landscape) {
+  function cardHtml(item, landscape, playNav) {
     state.cardMap[item.id] = item;
     var cls = "card" + (landscape ? " landscape" : "");
     var art = landscape ? (item.backdrop || item.poster) : (item.poster || item.backdrop);
@@ -825,7 +858,10 @@ body.rail-pinned .main{margin-left:13rem}
     var sub = item.series
       ? ("S" + item.series.season + " E" + item.series.episode + (item.position >= 1 ? " · " + fmtTime(item.position) : ""))
       : (item.position >= 1 ? "Resume · " + fmtTime(item.position) : (item.watched ? "Watched" : (item.year || "")));
-    return '<div role="button" class="' + cls + '" data-nav="main" data-movie="' + esc(item.id) + '">' +
+    var nav = playNav || "main";
+    var action = playNav ? "data-play" : "data-movie";
+    var label = playNav ? ' aria-label="' + esc((item.position >= 1 ? "Resume " : "Play ") + item.title) + '"' : "";
+    var card = '<div role="button" class="' + cls + '" data-nav="' + nav + '" ' + action + '="' + esc(item.id) + '"' + label + '>' +
       '<div class="thumb-wrap">' +
       (art ? '<img loading="lazy" decoding="async" src="' + esc(art) + '" alt="">' : '<div class="thumb-fallback">' + esc(item.title) + "</div>") +
       (item.watched ? '<div class="badge-watched">✓</div>' : "") +
@@ -835,6 +871,10 @@ body.rail-pinned .main{margin-left:13rem}
       originalLine(item, "card-orig") +
       (sub ? '<div class="card-sub">' + esc(sub) + "</div>" : "") +
       "</div>";
+    if (!playNav) return card;
+    return '<div class="movie-tile">' + card +
+      '<div role="button" class="btn tile-details" data-nav="' + nav + '" data-open="' + esc(item.id) +
+      '" aria-label="' + esc("Details for " + item.title) + '">' + ICONS.info + 'Details</div></div>';
   }
 
   function updateHero(item) {
@@ -867,7 +907,12 @@ body.rail-pinned .main{margin-left:13rem}
     }
     var plays = root.querySelectorAll("[data-play]");
     for (var j = 0; j < plays.length; j++) {
-      plays[j].onclick = function () { playById(this.getAttribute("data-play")); };
+      plays[j].onclick = function () {
+        var active = document.activeElement;
+        if (active && active.tagName === "INPUT") active.blur();
+        setFocus(this);
+        playById(this.getAttribute("data-play"));
+      };
     }
     var opens = root.querySelectorAll("[data-open]");
     for (var k = 0; k < opens.length; k++) {
@@ -1009,7 +1054,7 @@ body.rail-pinned .main{margin-left:13rem}
     if (!body) return;
     var html = pagerHtml(state.moviePage, totalPages);
     html += '<div class="grid">';
-    for (var j = 0; j < pageItems.length; j++) html += cardHtml(pageItems[j], false);
+    for (var j = 0; j < pageItems.length; j++) html += cardHtml(pageItems[j], false, "main");
     html += "</div>";
     html += pagerHtml(state.moviePage, totalPages);
     body.innerHTML = html;
@@ -1194,6 +1239,7 @@ body.rail-pinned .main{margin-left:13rem}
     state.detailSeq += 1;
     clearInterval(state.askPoll);
     state.askPoll = null;
+    state.currentDetail = null;
     el("overlay").classList.remove("open");
     el("overlay").innerHTML = "";
     state.layer = "main";
@@ -1301,8 +1347,8 @@ body.rail-pinned .main{margin-left:13rem}
   function codecName(c) { return CODEC_NAMES[c] || (c ? String(c).toUpperCase() : "?"); }
 
   function langName(l) {
-    var map = { eng: "English", dan: "Danish", vie: "Vietnamese", chi: "Chinese", zho: "Chinese", jpn: "Japanese", kor: "Korean", fre: "French", fra: "French", ger: "German", deu: "German", spa: "Spanish", ita: "Italian", swe: "Swedish", nor: "Norwegian", und: "Unknown" };
-    return l ? (map[l] || l) : "Unknown";
+    var map = { en: "English", eng: "English", da: "Danish", dan: "Danish", vi: "Vietnamese", vie: "Vietnamese", zh: "Chinese", chi: "Chinese", zho: "Chinese", ja: "Japanese", jpn: "Japanese", ko: "Korean", kor: "Korean", fr: "French", fre: "French", fra: "French", de: "German", ger: "German", deu: "German", es: "Spanish", spa: "Spanish", it: "Italian", ita: "Italian", sv: "Swedish", swe: "Swedish", no: "Norwegian", nor: "Norwegian", und: "Unknown" };
+    return l ? (map[l.toLowerCase().split(/[-_]/)[0]] || l) : "Unknown";
   }
 
   function fmtKbps(bps) { return bps ? Math.round(bps / 1000) + " kb/s" : ""; }
@@ -1505,6 +1551,7 @@ body.rail-pinned .main{margin-left:13rem}
 
   function openWebPlayer(d, prepared, fallbackToVlc) {
     clearTimeout(state.nextTimer);
+    dismissTrackMenu(false);
     state.playerMeta = d;
     state.layer = "player";
     state.railHovered = false;
@@ -1525,7 +1572,7 @@ body.rail-pinned .main{margin-left:13rem}
       v.appendChild(tr);
       if (prepared && i === 0) preparedTrack = tr.track;
     }
-    state.audioIndex = 0;
+    el("osdAudioBtn").style.display = "none";
     el("osdTitle").textContent = d.title;
     el("osdSub").textContent = d.series ? ("Season " + d.series.season + " · Episode " + d.series.episode) : (d.year || "");
     el("nextUp").classList.remove("show");
@@ -1536,7 +1583,9 @@ body.rail-pinned .main{margin-left:13rem}
       if (d.position >= 1 && v.duration && d.position < v.duration - 5) {
         v.currentTime = d.position;
       }
-      state.subIndex = preferredSubtitle(v.textTracks);
+      var captions = Array.prototype.filter.call(v.textTracks, isCaption);
+      var preferred = captions[preferredSubtitle(captions)];
+      state.subIndex = preferred ? Array.prototype.indexOf.call(v.textTracks, preferred) : -1;
       if (preparedTrack) {
         var index = Array.prototype.indexOf.call(v.textTracks, preparedTrack);
         if (index !== -1) state.subIndex = index;
@@ -1569,21 +1618,104 @@ body.rail-pinned .main{margin-left:13rem}
   function applyTrackSelection() {
     var v = el("video");
     for (var i = 0; i < v.textTracks.length; i++) {
-      v.textTracks[i].mode = (i === state.subIndex) ? "showing" : "disabled";
+      if (isCaption(v.textTracks[i])) v.textTracks[i].mode = (i === state.subIndex) ? "showing" : "disabled";
     }
     el("osdSubBtn").textContent = (state.subIndex >= 0 && v.textTracks[state.subIndex])
-      ? ("Subtitle: " + (v.textTracks[state.subIndex].label || v.textTracks[state.subIndex].language))
+      ? ("Subtitles: " + trackLabel(v.textTracks[state.subIndex], state.subIndex, false))
       : "Subtitles: Off";
   }
 
   function updateAudioButton() {
     var v = el("video");
     var btn = el("osdAudioBtn");
-    if (v.audioTracks && v.audioTracks.length > 1) {
-      btn.style.display = "inline-flex";
-      btn.textContent = "Audio Track " + (state.audioIndex + 1) + "/" + v.audioTracks.length;
-    } else {
-      btn.style.display = "none";
+    var tracks = v.audioTracks || [];
+    btn.style.display = tracks.length ? "inline-flex" : "none";
+    btn.textContent = "Audio";
+    for (var i = 0; i < tracks.length; i++) {
+      if (tracks[i].enabled) {
+        btn.textContent = "Audio: " + trackLabel(tracks[i], i, true);
+        break;
+      }
+    }
+  }
+
+  function isCaption(track) {
+    return !track.kind || track.kind === "subtitles" || track.kind === "captions";
+  }
+
+  function trackLabel(track, index, audio) {
+    var language = langName(track.language);
+    var label = (track.label || "").trim();
+    if (language === "Unknown") return label || (audio ? "Audio track " : "Subtitle track ") + (index + 1);
+    if (!label || label.toLowerCase() === String(track.language).toLowerCase()) return language;
+    return label.toLowerCase().indexOf(language.toLowerCase()) !== -1 ? label : label + " · " + language;
+  }
+
+  function openTrackMenu(audio) {
+    var v = el("video");
+    var tracks = audio ? v.audioTracks : v.textTracks;
+    var choices = [];
+    var selected = -1;
+    for (var i = 0; tracks && i < tracks.length; i++) {
+      if (!audio && !isCaption(tracks[i])) continue;
+      choices.push({ index: i, track: tracks[i], label: trackLabel(tracks[i], i, audio) });
+      if (audio ? tracks[i].enabled : tracks[i].mode === "showing") selected = i;
+    }
+    if (!audio) choices.unshift({ index: -1, label: "Off" });
+    var labels = Object.create(null);
+    choices.forEach(function (choice) { labels[choice.label] = (labels[choice.label] || 0) + 1; });
+    var list = el("trackChoices");
+    list.innerHTML = "";
+    el("trackMenuTitle").textContent = audio ? "Audio tracks" : "Subtitles";
+    var focus = null;
+    choices.forEach(function (choice) {
+      var option = document.createElement("button");
+      option.type = "button";
+      option.className = "btn track-option";
+      option.setAttribute("data-nav", "player");
+      option.setAttribute("role", "radio");
+      option.setAttribute("aria-checked", String(choice.index === selected));
+      option.textContent = choice.label + (labels[choice.label] > 1 ? " · Track " + (choice.index + 1) : "");
+      if (choice.index === selected) {
+        var mark = document.createElement("span");
+        mark.className = "track-selected";
+        mark.textContent = "Selected";
+        option.appendChild(mark);
+        focus = option;
+      }
+      option.onclick = function () {
+        var index = choice.track ? Array.prototype.indexOf.call(tracks, choice.track) : -1;
+        if (!choice.track || index !== -1) {
+          if (audio) {
+            for (var j = 0; j < tracks.length; j++) tracks[j].enabled = (j === index);
+            updateAudioButton();
+          } else {
+            state.subIndex = index;
+            applyTrackSelection();
+          }
+        }
+        dismissTrackMenu(true);
+      };
+      list.appendChild(option);
+    });
+    state.trackMenuButton = el(audio ? "osdAudioBtn" : "osdSubBtn");
+    state.trackMenuButton.setAttribute("aria-expanded", "true");
+    el("trackMenu").classList.add("open");
+    list.scrollTop = 0;
+    showOsd();
+    setFocus(focus || list.firstElementChild || el("trackCancel"));
+  }
+
+  function dismissTrackMenu(restoreFocus) {
+    var trigger = state.trackMenuButton;
+    if (!trigger) return;
+    el("trackMenu").classList.remove("open");
+    el("trackChoices").innerHTML = "";
+    trigger.setAttribute("aria-expanded", "false");
+    state.trackMenuButton = null;
+    if (restoreFocus) {
+      setFocus(trigger);
+      showOsd();
     }
   }
 
@@ -1600,7 +1732,7 @@ body.rail-pinned .main{margin-left:13rem}
     el("osd").classList.remove("hidden");
     clearTimeout(state.osdTimer);
     var v = el("video");
-    if (!v.paused) {
+    if (!v.paused && !state.trackMenuButton) {
       state.osdTimer = setTimeout(function () { el("osd").classList.add("hidden"); }, 3500);
     }
   }
@@ -1620,6 +1752,7 @@ body.rail-pinned .main{margin-left:13rem}
     var meta = state.playerMeta;
     syncPlayerProgress(true).then(function () {
       if (meta && meta.next_episode) {
+        dismissTrackMenu(false);
         el("nextUpTitle").textContent = "S" + meta.next_episode.season + "E" + meta.next_episode.episode + " · " + meta.next_episode.title;
         el("nextUp").classList.add("show");
         setFocus(el("nextUpPlay"));
@@ -1632,6 +1765,7 @@ body.rail-pinned .main{margin-left:13rem}
   }
 
   function resetWebPlayer() {
+    dismissTrackMenu(false);
     clearTimeout(state.nextTimer);
     clearInterval(state.progressTimer);
     clearTimeout(state.osdTimer);
@@ -1655,7 +1789,8 @@ body.rail-pinned .main{margin-left:13rem}
     syncPlayerProgress(false).then(function () {
       resetWebPlayer();
       refreshCurrentView();
-      if (state.currentDetail && state.layer === "overlay") openDetails(state.currentDetail.id);
+      if (state.layer === "overlay" && el("askInput")) renderAskOverlay();
+      else if (state.currentDetail && state.layer === "overlay") openDetails(state.currentDetail.id);
       else ensureFocus();
     });
   }
@@ -1664,22 +1799,15 @@ body.rail-pinned .main{margin-left:13rem}
   el("osdPlay").onclick = function () { var v = el("video"); if (v.paused) v.play(); else v.pause(); showOsd(); updateOsdClock(); };
   el("osdRew").onclick = function () { var v = el("video"); v.currentTime = Math.max(0, (v.currentTime || 0) - 15); showOsd(); };
   el("osdFwd").onclick = function () { var v = el("video"); v.currentTime = Math.min(v.duration || 1e9, (v.currentTime || 0) + 15); showOsd(); };
-  el("osdSubBtn").onclick = function () {
-    var v = el("video");
-    if (!v.textTracks.length) { toast("No subtitle tracks loaded."); return; }
-    state.subIndex = state.subIndex + 1;
-    if (state.subIndex >= v.textTracks.length) state.subIndex = -1;
-    applyTrackSelection();
-    showOsd();
-  };
-  el("osdAudioBtn").onclick = function () {
-    var v = el("video");
-    if (!v.audioTracks || v.audioTracks.length < 2) return;
-    state.audioIndex = (state.audioIndex + 1) % v.audioTracks.length;
-    for (var i = 0; i < v.audioTracks.length; i++) v.audioTracks[i].enabled = (i === state.audioIndex);
-    updateAudioButton();
-    showOsd();
-  };
+  el("osdSubBtn").onclick = function () { openTrackMenu(false); };
+  el("osdAudioBtn").onclick = function () { openTrackMenu(true); };
+  el("trackCancel").onclick = function () { dismissTrackMenu(true); };
+  el("trackMenu").onclick = function (e) { if (e.target === this) dismissTrackMenu(true); };
+  if (el("video").audioTracks && el("video").audioTracks.addEventListener) {
+    ["addtrack", "removetrack", "change"].forEach(function (event) {
+      el("video").audioTracks.addEventListener(event, updateAudioButton);
+    });
+  }
   el("osdBar").onclick = function (e) {
     var v = el("video");
     if (!v.duration) return;
@@ -1695,6 +1823,7 @@ body.rail-pinned .main{margin-left:13rem}
   el("player").onmousemove = showOsd;
 
   function openAskModal() {
+    state.currentDetail = null;
     state.layer = "overlay";
     state.railHovered = false;
     updateRailExpanded();
@@ -1732,7 +1861,7 @@ body.rail-pinned .main{margin-left:13rem}
               state.askMovies.push({ id: id, title: it.title || it.headline || "", poster: it.image || null });
             }
           }
-          renderAskOverlay();
+          if (state.layer === "overlay" && el("askInput")) renderAskOverlay();
         }).catch(function () {});
       }, 1500);
     }).catch(function () {});
@@ -1750,7 +1879,7 @@ body.rail-pinned .main{margin-left:13rem}
             '<div role="button" id="askGo" class="btn" data-nav="overlay">Search</div>' +
           "</div>" +
           (state.askReply ? '<div class="ask-answer">' + esc(state.askReply) + "</div>" : "") +
-          (state.askMovies.length ? '<div class="grid" style="margin-top:0.95rem">' + state.askMovies.map(function (m) { return cardHtml(m, false); }).join("") + "</div>" : "") +
+          (state.askMovies.length ? '<div class="grid" style="margin-top:0.95rem">' + state.askMovies.map(function (m) { return cardHtml(m, false, "overlay"); }).join("") + "</div>" : "") +
         "</div>" +
         '<div class="ask-qr">' +
           '<img id="askQrImg" alt="QR">' +
@@ -1766,11 +1895,7 @@ body.rail-pinned .main{margin-left:13rem}
     el("askMic").onclick = function () { startVoice("ask"); };
     el("askGo").onclick = function () { submitAsk(el("askInput").value); };
     el("askInput").onkeydown = function (e) { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); this.blur(); submitAsk(this.value); } };
-    var cards = el("overlay").querySelectorAll("[data-movie]");
-    for (var i = 0; i < cards.length; i++) {
-      cards[i].setAttribute("data-nav", "overlay");
-      cards[i].onclick = function () { openDetails(this.getAttribute("data-movie")); };
-    }
+    bindCardClicks(el("overlay"));
     state.focusedEl = null;
     ensureFocus();
   }
@@ -1783,7 +1908,7 @@ body.rail-pinned .main{margin-left:13rem}
       state.askHistory.push({ question: q, answer: res.reply });
       state.askReply = res.reply;
       state.askMovies = res.movies || [];
-      renderAskOverlay();
+      if (state.layer === "overlay" && el("askInput")) renderAskOverlay();
     }).catch(function () { toast("Search failed."); });
   }
 
@@ -2024,6 +2149,7 @@ body.rail-pinned .main{margin-left:13rem}
   }
 
   window.handleNativeBack = function () {
+    if (state.trackMenuButton) { dismissTrackMenu(true); return true; }
     if (state.layer === "player") { closeWebPlayer(); return true; }
     if (state.layer === "lightbox") { closeLightbox(); return true; }
     if (state.layer === "overlay") { closeOverlay(); return true; }
@@ -2041,6 +2167,7 @@ body.rail-pinned .main{margin-left:13rem}
 
   document.addEventListener("keydown", function (e) {
     state.lastKeyTime = Date.now();
+    if (state.layer === "player") showOsd();
     var ae = document.activeElement;
     var activeTag = ae && ae.tagName;
     if (activeTag === "INPUT") {
@@ -2141,6 +2268,7 @@ body.rail-pinned .main{margin-left:13rem}
     state.lastMouseY = e.clientY;
     var target = findNavTarget(e.target);
     if (!target) return;
+    if (state.trackMenuButton && !el("trackMenu").contains(target)) return;
     var nav = target.getAttribute("data-nav");
     if (state.layer === "main") {
       if (nav !== "main" && nav !== "rail") return;
