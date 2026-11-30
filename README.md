@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.4`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.5`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -73,13 +73,17 @@ For different container paths, set `MEDIACAVE_FILM_DIR`, `MEDIACAVE_PHOTO_DIR`, 
 MediaCave scans the mounted folders at startup and on the schedule configured under **Library settings → Performance** (every 30 minutes by default).
 Saved titles remain available during a rescan. A completed scan removes titles that disappeared from that source.
 You can also tune the library rescan interval and preview worker concurrency in **Library settings → Performance** to keep NAS CPU and memory usage low.
-MediaCave limits each home-video or photo preview to 60 seconds. For a movie or TV episode, it runs the `ffprobe` bundled in the image only when you select **Media info**. `ffprobe` reads the file header at low priority, stops after 20 seconds, and the result is cached in the state volume.
+MediaCave limits each home-video or photo preview to 60 seconds. It runs `ffprobe` when you open **Media info** or start playback in the LG or Shield app. The probe runs at low priority for up to 20 seconds. MediaCave caches the result in the state volume.
 A background job checks the state volume every six hours. It removes unused generated caches after a 24-hour grace period.
 Media Station X opens **Home**. Select **Resume** to continue the featured title.
 **Continue Watching** includes movies and episodes with saved progress.
 **Recently Added** shows the eight latest movies by import date.
 The title details show subtitle badges when captions are available.
 Select **Media info** to see the file, container, size, video resolution and codec, audio tracks, and embedded and sidecar subtitle tracks.
+
+In the LG and Shield apps, **Play** prepares an embedded SRT subtitle in Danish, English, then Vietnamese order. MediaCave caches it as WebVTT and plays the original video.
+If there is no usable embedded SRT, MediaCave can use a saved subtitle or search a configured provider.
+On Shield, MediaCave opens VLC for matching image subtitles when it has no prepared SRT. It also opens VLC if the built-in player reports a playback error.
 
 On the LG or Shield, select **Ask MediaCave**, then **Speak or type**.
 Select the microphone on the TV keyboard if it is available. Speak a movie title or type it.
@@ -202,7 +206,7 @@ Use a language suffix such as `.da.srt` when MediaCave cannot identify the langu
 Open **TV Shows**, choose a show and season, then select an episode.
 Both TVs play the original file in HTML5X. Press **OK**, then open the track options to choose **Audio Track** or **Subtitles**.
 HTML5X lists the audio tracks that the device exposes. MediaCave supplies the prepared text subtitles.
-On the Shield, choose **Play in VLC** on the details screen to use VLC's native track menus.
+In Media Station X on Shield, choose the VLC playback option to use VLC's track menus.
 For adjacent subtitle files in VLC, mount the NAS share in Shield storage settings.
 Set `MEDIACAVE_SHIELD_SERIES_DIR` to the series directory as it appears on the Shield, such as `/storage/MyNAS/serie`.
 Give VLC permission to read that directory. Open the episode options in Media Station X to choose a sidecar language.

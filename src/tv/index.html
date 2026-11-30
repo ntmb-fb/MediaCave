@@ -251,6 +251,7 @@ body.rail-pinned .main{margin-left:13rem}
     movieSeq: 0,
     moviesKey: "",
     mediaInfo: {},
+    pendingPlayback: null,
     shows: [],
     showPage: 0,
     cardMap: {},
@@ -408,7 +409,7 @@ body.rail-pinned .main{margin-left:13rem}
     return currentClientDisplay().per_page;
   }
 
-  function api(path, body) {
+  function api(path, body, timeout) {
     var opts = { method: body !== undefined ? "POST" : "GET", headers: {} };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
@@ -423,7 +424,7 @@ body.rail-pinned .main{margin-left:13rem}
         settled = true;
         if (ctrl) { try { ctrl.abort(); } catch (e) {} }
         reject(new Error("Request timed out"));
-      }, 12000);
+      }, timeout || 12000);
       fetch(path, opts).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
@@ -1214,7 +1215,6 @@ body.rail-pinned .main{margin-left:13rem}
     for (var s = 0; s < (d.subtitles || []).length; s++) pills.push('<span class="pill gold">CC · ' + esc(d.subtitles[s].label) + "</span>");
 
     var playLabel = d.position >= 1 ? "Resume at " + fmtTime(d.position) : "Play";
-    var android = isAndroidTv();
     var html = (d.backdrop || d.poster ? '<div class="detail-backdrop"><img src="' + esc(d.backdrop || d.poster) + '" alt=""></div>' : "") +
       '<div class="btn-row" style="max-width:56rem;margin:0 auto"><div role="button" id="detClose" class="btn" data-nav="overlay">← Back</div></div>' +
       '<div class="detail-grid">' +
@@ -1230,7 +1230,6 @@ body.rail-pinned .main{margin-left:13rem}
           "</div>" +
           '<div class="btn-row">' +
             '<div role="button" id="detPlay" class="btn primary" data-nav="overlay">' + ICONS.play + esc(playLabel) + "</div>" +
-            (android ? '<div role="button" id="detVlc" class="btn" data-nav="overlay">' + ICONS.play + "Play in VLC</div>" : "") +
             '<div role="button" id="detWatched" class="btn" data-nav="overlay">' + (d.watched ? "Mark unwatched" : "Mark watched") + "</div>" +
             '<div role="button" id="detInfoBtn" class="btn" data-nav="overlay">' + ICONS.info + "Media info</div>" +
             (!d.series ? '<div role="button" id="detFetchTmdb" class="btn" data-nav="overlay">Fetch TMDB info</div>' : "") +
@@ -1244,8 +1243,7 @@ body.rail-pinned .main{margin-left:13rem}
     el("overlay").scrollTop = 0;
     el("overlay").classList.add("open");
     el("detClose").onclick = closeOverlay;
-    el("detPlay").onclick = function () { startPlayback(d, android); };
-    if (el("detVlc")) el("detVlc").onclick = function () { startPlayback(d, true); };
+    el("detPlay").onclick = function () { startPlayback(d); };
     el("detWatched").onclick = function () {
       api("/tv/api/watched/video/" + encodeURIComponent(d.id), { watched: !d.watched }).then(function () {
         d.watched = !d.watched;
@@ -1379,25 +1377,114 @@ body.rail-pinned .main{margin-left:13rem}
   }
 
   function playById(id) {
-    api("/tv/api/details/" + encodeURIComponent(id)).then(function (d) {
-      startPlayback(d, isAndroidTv());
+    var layer = state.layer;
+    var view = state.view;
+    var previous = state.playerMeta;
+    return api("/tv/api/details/" + encodeURIComponent(id)).then(function (d) {
+      if (state.layer !== layer || state.view !== view || state.playerMeta !== previous) return;
+      return startPlayback(d);
     }).catch(function () { toast("Could not start playback."); });
   }
 
-  function startPlayback(d, preferVlc) {
-    if (preferVlc && window.MediaCaveAndroid && typeof window.MediaCaveAndroid.playInVlc === "function") {
+  function preferredSubtitle(tracks) {
+    var languages = [/^(da|dan|danish)$/, /^(en|eng|english)$/, /^(vi|vie|vietnamese)$/];
+    for (var i = 0; i < languages.length; i++) {
+      for (var j = 0; j < tracks.length; j++) {
+        var lang = String(tracks[j].lang || tracks[j].language || "").trim().toLowerCase().split(/[-_]/)[0];
+        if (languages[i].test(lang)) return j;
+      }
+    }
+    return -1;
+  }
+
+  function startPlayback(d) {
+    var client = detectClientKey();
+    if (client === "web") return openWebPlayer(d);
+    var pending = state.pendingPlayback;
+    if (pending && pending.id === d.id && pending.isCurrent()) return;
+    var layer = state.layer;
+    var view = state.view;
+    var detailSeq = state.detailSeq;
+    var previous = state.playerMeta;
+    var request = { id: d.id, isCurrent: function () {
+      return state.pendingPlayback === request && state.layer === layer &&
+        state.view === view && state.detailSeq === detailSeq && state.playerMeta === previous;
+    } };
+    state.pendingPlayback = request;
+
+    var pathId = encodeURIComponent(d.id);
+    var btn = layer === "overlay" ? el("detPlay") : null;
+    var originalLabel = btn && btn.innerHTML;
+    function status(message) {
+      if (btn && el("detPlay") === btn) btn.textContent = message;
+      toast(message);
+    }
+    function finish() {
+      if (state.pendingPlayback === request) {
+        state.pendingPlayback = null;
+        if (btn && el("detPlay") === btn) btn.innerHTML = originalLabel;
+      }
+    }
+    function playHere(message, prepared) {
+      if (!request.isCurrent()) return;
+      toast(message);
+      openWebPlayer(d, prepared, client === "shield");
+    }
+    function hasExternalSubtitle() {
+      return preferredSubtitle(d.subtitles || []) !== -1;
+    }
+
+    status("Preparing subtitles…");
+    return api("/tv/api/prepare-subtitle/" + pathId, {}, 85000).catch(function () {
+      return null;
+    }).then(function (info) {
+      if (!request.isCurrent()) return;
+      if (info && info.subtitle) {
+        playHere("Using " + info.subtitle.label + ".", info.subtitle);
+        return;
+      }
+      if (client === "shield" && info && info.image_subtitle) {
+        if (previous) {
+          resetWebPlayer();
+          ensureFocus();
+        }
+        toast("Opening VLC for image subtitles.");
+        launchVlc(d);
+        return;
+      }
+      if (hasExternalSubtitle()) {
+        playHere("Playing in MediaCave with available subtitles.");
+        return;
+      }
+      if (d.id.indexOf("personal-") === 0) {
+        playHere("Playing in MediaCave. No matching subtitles.");
+        return;
+      }
+      status("Looking for English, Danish, or Vietnamese subtitles…");
+      return api("/tv/api/fetch-subtitles/" + pathId, {}, 90000).then(function (res) {
+        if (!request.isCurrent()) return;
+        d.subtitles = res.subtitles || d.subtitles;
+        playHere(hasExternalSubtitle()
+          ? "Playing in MediaCave with available subtitles."
+          : res.message || "No matching subtitles found. Playing in MediaCave.");
+      }, function () {
+        playHere("Could not download subtitles. Playing in MediaCave.");
+      });
+    }).then(finish, function () {
+      if (request.isCurrent()) toast("Could not start playback.");
+      finish();
+    });
+  }
+
+  function launchVlc(d) {
+    if (window.MediaCaveAndroid && typeof window.MediaCaveAndroid.playInVlc === "function") {
       var posMs = Math.round((d.position || 0) * 1000);
-      var subPath = (d.subtitles && d.subtitles[0] && d.subtitles[0].shield_path) ? d.subtitles[0].shield_path : "";
-      window.MediaCaveAndroid.playInVlc(d.video_url, d.title, posMs, subPath, d.id);
+      window.MediaCaveAndroid.playInVlc(d.video_url, d.title, posMs, "", d.id);
       return;
     }
-    if (preferVlc && /Android/i.test(navigator.userAgent || "")) {
-      var noProto = d.video_url.replace(/^https?:\/\//, "");
-      var scheme = d.video_url.indexOf("https://") === 0 ? "https" : "http";
-      location.href = "intent://" + noProto + "#Intent;scheme=" + scheme + ";type=video/*;package=org.videolan.vlc;end";
-      return;
-    }
-    openWebPlayer(d);
+    var videoUrl = new URL(d.video_url, location.href);
+    location.href = "intent://" + videoUrl.host + videoUrl.pathname + videoUrl.search +
+      "#Intent;scheme=" + videoUrl.protocol.slice(0, -1) + ";type=video/*;package=org.videolan.vlc;end";
   }
 
   window.onVlcResult = function (id, posSec, durSec, ended) {
@@ -1416,7 +1503,8 @@ body.rail-pinned .main{margin-left:13rem}
     }).catch(function () { toast("Could not save VLC progress."); });
   };
 
-  function openWebPlayer(d) {
+  function openWebPlayer(d, prepared, fallbackToVlc) {
+    clearTimeout(state.nextTimer);
     state.playerMeta = d;
     state.layer = "player";
     state.railHovered = false;
@@ -1424,16 +1512,19 @@ body.rail-pinned .main{margin-left:13rem}
     var v = el("video");
     v.innerHTML = "";
     var subs = d.subtitles || [];
+    if (prepared) subs = [prepared].concat(subs);
+    state.subIndex = prepared ? 0 : preferredSubtitle(subs);
+    var preparedTrack = null;
     for (var i = 0; i < subs.length; i++) {
       var tr = document.createElement("track");
       tr.kind = "subtitles";
       tr.label = subs[i].label;
       tr.srclang = subs[i].lang;
       tr.src = subs[i].url;
-      if (i === 0) tr.default = true;
+      if (i === state.subIndex) tr.default = true;
       v.appendChild(tr);
+      if (prepared && i === 0) preparedTrack = tr.track;
     }
-    state.subIndex = subs.length ? 0 : -1;
     state.audioIndex = 0;
     el("osdTitle").textContent = d.title;
     el("osdSub").textContent = d.series ? ("Season " + d.series.season + " · Episode " + d.series.episode) : (d.year || "");
@@ -1445,13 +1536,29 @@ body.rail-pinned .main{margin-left:13rem}
       if (d.position >= 1 && v.duration && d.position < v.duration - 5) {
         v.currentTime = d.position;
       }
+      state.subIndex = preferredSubtitle(v.textTracks);
+      if (preparedTrack) {
+        var index = Array.prototype.indexOf.call(v.textTracks, preparedTrack);
+        if (index !== -1) state.subIndex = index;
+      }
       applyTrackSelection();
       updateAudioButton();
       v.play().catch(function () {});
     };
     v.ontimeupdate = updateOsdClock;
     v.onended = function () { handleVideoEnded(); };
-    v.onerror = function () { toast("TV player cannot decode this stream directly."); };
+    v.onerror = function () {
+      if (state.playerMeta !== d) return;
+      if (!fallbackToVlc) {
+        toast("TV player cannot decode this stream directly.");
+        return;
+      }
+      var position = v.currentTime > 0 ? v.currentTime : d.position;
+      resetWebPlayer();
+      ensureFocus();
+      toast("MediaCave could not play this file. Opening VLC.");
+      launchVlc(Object.assign({}, d, {position: position}));
+    };
 
     clearInterval(state.progressTimer);
     state.progressTimer = setInterval(function () { syncPlayerProgress(false); }, 10000);
@@ -1524,19 +1631,29 @@ body.rail-pinned .main{margin-left:13rem}
     });
   }
 
-  function closeWebPlayer() {
+  function resetWebPlayer() {
     clearTimeout(state.nextTimer);
     clearInterval(state.progressTimer);
     clearTimeout(state.osdTimer);
+    var v = el("video");
+    v.onerror = null;
+    v.onloadedmetadata = null;
+    v.ontimeupdate = null;
+    v.onended = null;
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+    el("player").classList.remove("open");
+    state.playerMeta = null;
+    state.layer = el("overlay").classList.contains("open") ? "overlay" : "main";
+    state.focusedEl = null;
+  }
+
+  function closeWebPlayer() {
+    state.pendingPlayback = null;
+    clearTimeout(state.nextTimer);
     syncPlayerProgress(false).then(function () {
-      var v = el("video");
-      v.pause();
-      v.removeAttribute("src");
-      v.load();
-      el("player").classList.remove("open");
-      state.playerMeta = null;
-      state.layer = el("overlay").classList.contains("open") ? "overlay" : "main";
-      state.focusedEl = null;
+      resetWebPlayer();
       refreshCurrentView();
       if (state.currentDetail && state.layer === "overlay") openDetails(state.currentDetail.id);
       else ensureFocus();
@@ -1793,7 +1910,7 @@ body.rail-pinned .main{margin-left:13rem}
           var item = items[Number(this.getAttribute("data-f-idx"))];
           if (item.kind === "folder") { state.folderStack.push(item.id); openFolder(item.id, 0); }
           else if (item.kind === "clip") {
-            startPlayback({ id: item.id, title: item.title, position: item.position || 0, video_url: "/media/movie/" + encodeURIComponent(item.id) + ".mkv", subtitles: [] }, isAndroidTv());
+            startPlayback(item);
           } else {
             var pos = images.indexOf(item);
             openLightbox(images.map(function (x) { return { title: x.title, image: x.view }; }), Math.max(0, pos));

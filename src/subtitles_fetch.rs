@@ -158,8 +158,9 @@ fn extract_subtitle_from_zip(zip_bytes: &[u8]) -> Result<(String, Vec<u8>)> {
     bail!("No SRT or VTT file inside subtitle archive")
 }
 
-fn normalize_lang(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
+pub(crate) fn normalize_lang(raw: &str) -> Option<&'static str> {
+    let lang = raw.trim().split(['-', '_']).next()?;
+    match lang.to_ascii_lowercase().as_str() {
         "da" | "dan" | "danish" | "dk" => Some("da"),
         "vi" | "vie" | "vietnamese" | "vn" => Some("vi"),
         "en" | "eng" | "english" => Some("en"),
@@ -167,7 +168,7 @@ fn normalize_lang(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn label_for(code: &str) -> &'static str {
+pub(crate) fn label_for(code: &str) -> &'static str {
     match code {
         "da" => "Dansk",
         "vi" => "Tiếng Việt",
@@ -182,6 +183,7 @@ struct SearchTarget<'a> {
     tmdb_id: Option<u64>,
     imdb_id: Option<&'a str>,
     hash: Option<&'a str>,
+    episode: bool,
     captions_dir: &'a Path,
 }
 
@@ -196,7 +198,11 @@ fn fetch_opensubtitles(
     let base = opensubtitles_base();
     let langs = missing.join(",");
     let mut query = format!("languages={langs}");
-    if let Some(id) = target.tmdb_id {
+    if target.episode {
+        if target.hash.is_none() {
+            return Ok(Vec::new());
+        }
+    } else if let Some(id) = target.tmdb_id {
         query.push_str(&format!("&tmdb_id={id}"));
     } else if let Some(imdb) = target
         .imdb_id
@@ -249,6 +255,9 @@ fn fetch_opensubtitles(
             continue;
         };
         let hash_match = attrs["moviehash_match"].as_bool().unwrap_or(false);
+        if target.episode && !hash_match {
+            continue;
+        }
         let downloads = attrs["download_count"].as_u64().unwrap_or(0);
         best_by_lang
             .entry(lang)
@@ -470,8 +479,8 @@ pub(crate) fn fetch_core(app: &Pilot, id: &str) -> ApiResult<FetchOutcome> {
         return Ok(FetchOutcome::AlreadyComplete);
     }
 
-    let video_hash = app
-        .film
+    let root = if files.series { &app.series } else { &app.film };
+    let video_hash = root
         .as_ref()
         .and_then(|root| crate::importer::resolve(root, &files.video).ok())
         .and_then(|p| moviehash(&p).ok());
@@ -483,6 +492,7 @@ pub(crate) fn fetch_core(app: &Pilot, id: &str) -> ApiResult<FetchOutcome> {
         tmdb_id: files.tmdb_id,
         imdb_id: files.imdb_id.as_deref(),
         hash: video_hash.as_deref(),
+        episode: files.series,
         captions_dir: &app.captions,
     };
 
@@ -495,7 +505,7 @@ pub(crate) fn fetch_core(app: &Pilot, id: &str) -> ApiResult<FetchOutcome> {
     let got: HashSet<String> = saved.iter().map(|(l, _, _)| l.clone()).collect();
     missing.retain(|code| !got.contains(*code));
 
-    if !missing.is_empty() {
+    if !missing.is_empty() && !files.series {
         match fetch_subdl(&subdl_key, &missing, &target) {
             Ok(found) => saved.extend(found),
             Err(err) => eprintln!("Subdl fetch: {err}"),

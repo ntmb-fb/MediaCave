@@ -30,6 +30,8 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
         .route("/tv/api/shows/{id}", get(show_details))
         .route("/tv/api/details/{id}", get(details))
         .route("/tv/api/media-info/{id}", get(media_info))
+        .route("/tv/api/prepare-subtitle/{id}", post(prepare_subtitle))
+        .route("/tv/api/embedded-subtitle/{file}", get(embedded_subtitle))
         .route("/tv/api/progress/{id}", post(progress))
         .route("/tv/api/watched/{kind}/{id}", post(watched))
         .route("/tv/api/fetch-subtitles/{id}", post(fetch_subtitles))
@@ -374,7 +376,8 @@ async fn show_details(State(app): App, Path(id): Path<String>) -> ApiResult<Json
             .prepare(
                 "SELECT m.id, json_extract(m.metadata,'$.series.season'), json_extract(m.metadata,'$.series.episode'),
                         json_extract(m.metadata,'$.title'), coalesce(p.position,0), p.duration, coalesce(p.watched,0),
-                        json_extract(f.assets,'$.subtitles') != '{}'
+                        (json_extract(f.assets,'$.subtitles') != '{}'
+                         OR EXISTS(SELECT 1 FROM fetched_subtitles fs WHERE fs.movie_id=m.id))
                  FROM movies m
                  JOIN film_assets f USING(id)
                  LEFT JOIN playback p ON p.movie=m.id AND p.profile=?1
@@ -458,14 +461,23 @@ fn build_subtitles_list(app: &Pilot, files: &catalog::MovieFiles, id: &str) -> V
 }
 
 static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static SUBTITLE_EXTRACTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
-    let meta = tokio::fs::metadata(&video)
+    Ok(Json(probe_media(&app, &id, &video).await?))
+}
+
+async fn probe_media(app: &Pilot, id: &str, video: &std::path::Path) -> ApiResult<Value> {
+    let meta = tokio::fs::metadata(video)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let size = meta.len() as i64;
-    let mtime = std::os::unix::fs::MetadataExt::mtime(&meta);
+    use std::os::unix::fs::MetadataExt;
+    let mtime = meta
+        .mtime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(meta.mtime_nsec());
     let cached: Option<String> = tokio::task::block_in_place(|| {
         app.database()
             .query_row(
@@ -478,15 +490,19 @@ async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<V
             .flatten()
     });
     if let Some(info) = cached.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
-        return Ok(Json(info));
+        return Ok(info);
     }
-    let _permit = PROBES
+    let permit = PROBES
         .acquire()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let probed = tokio::task::spawn_blocking(move || crate::mediainfo::probe(&video))
-        .await
-        .map_err(internal)?;
+    let video = video.to_owned();
+    let probed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::mediainfo::probe(&video)
+    })
+    .await
+    .map_err(internal)?;
     match probed {
         Ok(info) => {
             tokio::task::block_in_place(|| {
@@ -495,13 +511,59 @@ async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<V
                     params![id, size, mtime, info.to_string()],
                 );
             });
-            Ok(Json(info))
+            Ok(info)
         }
         Err(e) => {
             eprintln!("Media info for {id}: {e}");
-            Ok(Json(json!({"error": "Could not read media info."})))
+            Ok(json!({"error": "Could not read media info."}))
         }
     }
+}
+
+async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
+    let info = probe_media(&app, &id, &video).await?;
+    let image_subtitle = crate::mediainfo::has_matching_image_subtitle(&info);
+    let Some((lang, index)) = crate::mediainfo::preferred_srt(&info) else {
+        return Ok(Json(
+            json!({"subtitle": null, "image_subtitle": image_subtitle}),
+        ));
+    };
+    let permit = SUBTITLE_EXTRACTIONS.acquire().await.map_err(internal)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::mediainfo::cache_srt(&video, index, &app.captions)
+    })
+    .await
+    .map_err(internal)?;
+    match result {
+        Ok(file) => Ok(Json(json!({"image_subtitle": image_subtitle, "subtitle": {
+            "lang": lang,
+            "label": format!("{} (from video)", subtitles_fetch::label_for(lang)),
+            "url": format!("/tv/api/embedded-subtitle/{file}"),
+        }}))),
+        Err(e) => {
+            eprintln!("Prepare subtitle for {id}: {e}");
+            Ok(Json(
+                json!({"subtitle": null, "image_subtitle": image_subtitle}),
+            ))
+        }
+    }
+}
+
+async fn embedded_subtitle(
+    State(app): App,
+    Path(file): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let hash = file.strip_suffix(".vtt").ok_or(StatusCode::NOT_FOUND)?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let path = crate::mediainfo::embedded_dir(&app.captions).join(file);
+    let text = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], text))
 }
 
 async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -967,7 +1029,7 @@ async fn folder(
         let db = app.database();
         let mut stmt = db
             .prepare(
-                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration
+                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration,i.path
                  FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
                  ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE, i.id LIMIT 121 OFFSET ?3",
             )
@@ -981,13 +1043,14 @@ async fn folder(
                     r.get::<_, f64>(3)?,
                     r.get::<_, bool>(4)?,
                     r.get::<_, Option<f64>>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             })
             .map_err(internal)?;
         let mut items = Vec::new();
         let mut has_more = false;
         for (idx, row) in rows.enumerate() {
-            let (key, name, kind, position, watched, duration) = row.map_err(internal)?;
+            let (key, name, kind, position, watched, duration, path) = row.map_err(internal)?;
             if idx == 120 {
                 has_more = true;
                 break;
@@ -998,6 +1061,7 @@ async fn folder(
                 "kind": kind,
                 "thumb": if kind == "folder" { None } else { Some(format!("{}/media/album-preview/{key}/thumb.jpg", app.base)) },
                 "view": if kind == "image" { Some(format!("{}/media/album-preview/{key}/view.jpg", app.base)) } else { None },
+                "video_url": (kind == "clip").then(|| asset_url(&app, "movie", &key, std::path::Path::new(&path))),
                 "position": position,
                 "watched": watched,
                 "duration": duration,

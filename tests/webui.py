@@ -37,6 +37,8 @@ class MockProviders(BaseHTTPRequestHandler):
     allow_inception = False
     allow_arrival = False
     allow_tv = False
+    episode_hash_match = False
+    episode_sub_hits = 0
 
     def do_GET(self):
         if self.path.startswith("/lg/ResetDevModeSession.dev"):
@@ -141,14 +143,19 @@ class MockProviders(BaseHTTPRequestHandler):
         elif self.path.startswith("/tmdbi/"):
             data = jpeg
         elif self.path.startswith("/os/subtitles"):
-            MockProviders.sub_hits += 1
+            query = parse_qs(urlsplit(self.path).query)
+            episode_search = set(query) == {"languages", "moviehash"}
+            if episode_search:
+                MockProviders.episode_sub_hits += 1
+            else:
+                MockProviders.sub_hits += 1
             data = json.dumps(
                 {
                     "data": [
                         {
                             "attributes": {
                                 "language": "en",
-                                "moviehash_match": True,
+                                "moviehash_match": not episode_search or MockProviders.episode_hash_match,
                                 "download_count": 500,
                                 "files": [{"file_id": 77}],
                             }
@@ -400,6 +407,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert langs == {"en", "vi"}
         assert call(base + f"/media/subtitle/{matrix['id']}/vi.vtt")[2].startswith(b"WEBVTT")
 
+        episode = lost_detail["seasons"][0]["episodes"][0]
+        episode_fetch = f"{base}/tv/api/fetch-subtitles/{episode['id']}"
+        assert post_json(episode_fetch, {})["status"] == "none_found"
+        MockProviders.episode_hash_match = True
+        episode_result = post_json(episode_fetch, {})
+        assert episode_result["status"] == "saved" and MockProviders.episode_sub_hits == 2
+        assert MockProviders.sub_hits == 2
+        assert call(episode_result["subtitles"][0]["url"])[2].startswith(b"WEBVTT")
+
         # Media info runs ffprobe on demand, is cached, and rejects unknown titles
         mi = get_json(f"{base}/tv/api/media-info/{matrix['id']}")
         assert mi["video"]["width"] > 0 and mi["video"]["height"] > 0
@@ -409,6 +425,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert two["video"]["height"] == 360 and two["video"]["width"] == 640
         assert {a["codec"] for a in two["audio"]} == {"ac3", "dts"}
         assert len(two["subtitles"]) >= 1 and two["subtitles"][0]["language"] == "eng"
+        prepare = base + "/tv/api/prepare-subtitle/two-tracks"
+        prepared = post_json(prepare, {})["subtitle"]
+        assert prepared["lang"] == "en"
+        _, headers, text = call(base + prepared["url"])
+        assert {k.lower(): v for k, v in headers.items()}["content-type"].startswith("text/vtt")
+        assert text.startswith(b"WEBVTT") and b"-->" in text
+        assert post_json(prepare, {})["subtitle"] == prepared
+        assert post_json(f"{base}/tv/api/prepare-subtitle/{matrix['id']}", {})["subtitle"] is None
         try:
             call(base + "/tv/api/media-info/no-such-movie")
             raise AssertionError("unknown media-info id must fail")
@@ -426,7 +450,9 @@ with tempfile.TemporaryDirectory() as tmp:
         # Personal sections
         assert get_json(base + "/tv/api/photos")["items"]
         assert get_json(base + "/tv/api/home-videos")["items"]
-        assert get_json(base + "/tv/api/folders/home")["items"][0]["kind"] == "clip"
+        clip = get_json(base + "/tv/api/folders/home")["items"][0]
+        assert clip["kind"] == "clip" and clip["video_url"].endswith(".mp4")
+        assert call(clip["video_url"])[2] == (media / "baseline.mp4").read_bytes()
 
         # Save AI connection (DeepSeek) + verify graceful SIGTERM restart preserves all API & display settings without env vars
         saved_ai = post_json(

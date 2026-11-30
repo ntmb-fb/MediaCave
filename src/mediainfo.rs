@@ -1,8 +1,12 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 
@@ -138,6 +142,99 @@ pub(crate) fn probe(path: &Path) -> Result<Value> {
     Ok(summarize(&raw))
 }
 
+pub(crate) fn preferred_srt(info: &Value) -> Option<(&'static str, u64)> {
+    let tracks = info["subtitles"].as_array()?;
+    for lang in ["da", "en", "vi"] {
+        let index = tracks
+            .iter()
+            .filter_map(|track| {
+                if track["codec"] != "subrip"
+                    || track["language"]
+                        .as_str()
+                        .and_then(crate::subtitles_fetch::normalize_lang)
+                        != Some(lang)
+                {
+                    return None;
+                }
+                Some((
+                    track["forced"].as_bool().unwrap_or(false),
+                    track["index"].as_u64()?,
+                ))
+            })
+            .min_by_key(|(forced, index)| (*forced, *index));
+        if let Some((_, index)) = index {
+            return Some((lang, index));
+        }
+    }
+    None
+}
+
+pub(crate) fn has_matching_image_subtitle(info: &Value) -> bool {
+    info["subtitles"].as_array().is_some_and(|tracks| {
+        tracks.iter().any(|track| {
+            matches!(
+                track["codec"].as_str(),
+                Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
+            ) && track["language"]
+                .as_str()
+                .and_then(crate::subtitles_fetch::normalize_lang)
+                .is_some()
+        })
+    })
+}
+
+pub(crate) fn embedded_dir(captions: &Path) -> PathBuf {
+    captions.join("embedded")
+}
+
+pub(crate) fn cache_srt(video: &Path, index: u64, captions: &Path) -> Result<String> {
+    let metadata = video.metadata()?;
+    let mut hash = Sha256::new();
+    use std::os::unix::fs::MetadataExt;
+    for value in [
+        metadata.len(),
+        metadata.ino(),
+        metadata.mtime() as u64,
+        metadata.mtime_nsec() as u64,
+        index,
+    ] {
+        hash.update(value.to_le_bytes());
+    }
+    hash.update(video.as_os_str().as_encoded_bytes());
+    let name = format!("{:x}.vtt", hash.finalize());
+    let dir = embedded_dir(captions);
+    let path = dir.join(&name);
+    if path.is_file() {
+        return Ok(name);
+    }
+
+    let vtt = crate::media_command::run_capture(
+        std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-map",
+                &format!("0:{index}"),
+                "-c:s",
+                "webvtt",
+                "-f",
+                "webvtt",
+                "pipe:1",
+            ]),
+        Duration::from_secs(60),
+    )?;
+    let text = std::str::from_utf8(&vtt)?;
+    anyhow::ensure!(
+        vtt.len() <= 2 * 1024 * 1024 && text.starts_with("WEBVTT") && text.contains("-->"),
+        "Invalid or empty embedded subtitles"
+    );
+    std::fs::create_dir_all(&dir)?;
+    let temp = tempfile::NamedTempFile::new_in(dir)?;
+    std::fs::write(temp.path(), vtt)?;
+    temp.persist(path)?;
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +273,23 @@ mod tests {
         assert_eq!(info["audio"][1]["language"], "dan");
         assert_eq!(info["subtitles"][0]["codec"], "subrip");
         assert_eq!(info["subtitles"][1]["forced"], true);
+    }
+
+    #[test]
+    fn picks_embedded_subrip_in_language_order() {
+        let mut info = json!({"subtitles": [
+            {"index": 1, "codec": "subrip", "language": "vie"},
+            {"index": 2, "codec": "subrip", "language": "eng"},
+            {"index": 3, "codec": "hdmv_pgs_subtitle", "language": "dan"},
+            {"index": 4, "codec": "subrip", "language": "da-DK", "forced": true},
+            {"index": 5, "codec": "subrip", "language": "dan", "forced": false}
+        ]});
+        assert_eq!(preferred_srt(&info), Some(("da", 5)));
+        assert!(has_matching_image_subtitle(&info));
+        info["subtitles"].as_array_mut().unwrap().truncate(3);
+        assert_eq!(preferred_srt(&info), Some(("en", 2)));
+        info["subtitles"].as_array_mut().unwrap().truncate(1);
+        assert_eq!(preferred_srt(&info), Some(("vi", 1)));
+        assert!(!has_matching_image_subtitle(&info));
     }
 }
