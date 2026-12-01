@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "bui-media-cave"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "anyhow",
  "axum",
