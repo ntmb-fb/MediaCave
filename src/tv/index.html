@@ -110,6 +110,15 @@ body.rail-pinned .main{margin-left:13rem}
 .thumb-wrap{position:relative;display:block;box-sizing:border-box;width:100%;height:0;padding:0 0 150% 0;margin-bottom:0.42rem;border-radius:var(--radius);overflow:hidden;background:var(--surface-2);border:5px solid transparent}
 .card.landscape .thumb-wrap{padding:0 0 56.25% 0}
 .thumb-wrap img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;display:block}
+.thumb-collage{position:absolute;top:0;right:0;bottom:0;left:0;display:grid;grid-gap:2px;gap:2px;background:#0a0d14}
+.thumb-collage.c1{grid-template-columns:1fr;grid-template-rows:1fr}
+.thumb-collage.c2{grid-template-columns:1fr 1fr;grid-template-rows:1fr}
+.thumb-collage.c3{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.thumb-collage.c3 .collage-cell:first-child{grid-row:1 / 3}
+.thumb-collage.c4{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.collage-cell{position:relative;overflow:hidden;background:var(--surface-2)}
+.badge-folder{position:absolute;top:0.42rem;left:0.42rem;width:1.75rem;height:1.45rem;border-radius:0.35rem;background:rgba(10,14,22,.82);border:1px solid rgba(255,255,255,.22);color:var(--gold);display:flex;align-items:center;justify-content:center;pointer-events:none}
+.badge-folder svg{width:1.05rem;height:1.05rem}
 .thumb-fallback{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#161d2b;color:var(--muted);padding:0.7rem;text-align:center;font-weight:700;font-size:0.85rem}
 .card.focused{background:rgba(245,181,61,.12)}
 .card.focused .thumb-wrap{border-color:var(--gold)}
@@ -176,9 +185,12 @@ body.rail-pinned .main{margin-left:13rem}
 .player-wrap{position:fixed;top:0;right:0;bottom:0;left:0;z-index:100;background:#000;display:none;flex-direction:column}
 .player-wrap.open{display:flex}
 .player-wrap video{width:100%;height:100%;object-fit:contain;background:#000}
-.osd{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;justify-content:space-between;padding:1.3rem 1.9rem;background:linear-gradient(180deg,rgba(0,0,0,.8) 0%,transparent 28%,transparent 68%,rgba(0,0,0,.9) 100%);transition:opacity .24s ease}
+.osd{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;justify-content:space-between;padding:1.3rem 1.9rem;background:linear-gradient(180deg,rgba(0,0,0,.8) 0%,transparent 28%,transparent 68%,rgba(0,0,0,.9) 100%);transition:opacity .28s cubic-bezier(.22,1,.36,1)}
 .osd.hidden{opacity:0;pointer-events:none}
-.osd-top{display:flex;align-items:center;justify-content:space-between}
+.osd-top{display:flex;align-items:center;justify-content:space-between;transition:transform .3s cubic-bezier(.22,1,.36,1),opacity .24s ease;will-change:transform,opacity}
+.osd-bottom{transition:transform .3s cubic-bezier(.22,1,.36,1),opacity .24s ease;will-change:transform,opacity}
+.osd.hidden .osd-top{transform:translateY(-1.35rem);opacity:0}
+.osd.hidden .osd-bottom{transform:translateY(1.5rem);opacity:0}
 .osd-title{font-size:1.3rem;font-weight:800}
 .osd-bar{width:100%;height:0.45rem;border-radius:99px;background:rgba(255,255,255,.24);overflow:hidden;cursor:pointer;margin:0.7rem 0}
 .osd-bar-fill{height:100%;background:var(--gold);width:0%}
@@ -203,7 +215,8 @@ body.rail-pinned .main{margin-left:13rem}
 .lightbox img{max-width:100vw;max-height:100vh;object-fit:contain}
 .lightbox-status{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:0.65rem 1.1rem;border-radius:0.5rem;background:rgba(16,20,29,.88);border:1px solid var(--border);color:var(--text);font-size:0.92rem;font-weight:700;display:none}
 .lightbox-status.show{display:block}
-.lightbox-bar{position:absolute;left:0;right:0;bottom:0;padding:1rem 1.6rem calc(1rem + env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:space-between;background:linear-gradient(0deg,rgba(0,0,0,.88),transparent)}
+.lightbox-bar{position:absolute;left:0;right:0;bottom:0;padding:1rem 1.6rem calc(1rem + env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:space-between;background:linear-gradient(0deg,rgba(0,0,0,.88),transparent);transition:transform .3s cubic-bezier(.22,1,.36,1),opacity .26s ease;will-change:transform,opacity}
+.lightbox-bar.hidden{opacity:0;transform:translateY(1.5rem);pointer-events:none}
 
 .toast{position:fixed;left:50%;bottom:1.5rem;transform:translateX(-50%) translateY(1rem);z-index:200;background:rgba(20,25,36,.97);border:2px solid var(--gold);color:var(--text);padding:0.6rem 1.15rem;border-radius:0.5rem;font-size:0.95rem;font-weight:700;opacity:0;pointer-events:none;transition:opacity .2s ease,transform .2s ease;box-shadow:0 16px 40px rgba(0,0,0,.65)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -249,7 +262,7 @@ body.rail-pinned .main{margin-left:13rem}
       </div>
       <div role="button" id="osdClose" class="btn" data-nav="player">Back</div>
     </div>
-    <div id="osdBottom">
+    <div id="osdBottom" class="osd-bottom">
       <div id="osdBar" class="osd-bar"><div id="osdFill" class="osd-bar-fill"></div></div>
       <div class="osd-controls">
         <div class="btn-row">
@@ -286,7 +299,7 @@ body.rail-pinned .main{margin-left:13rem}
 <section id="lightbox" class="lightbox">
   <img id="lightboxImg" alt="">
   <div id="lightboxStatus" class="lightbox-status"></div>
-  <div class="lightbox-bar">
+  <div id="lightboxBar" class="lightbox-bar">
     <div id="lightboxTitle" style="font-weight:700;font-size:0.95rem"></div>
     <div class="btn-row">
       <div role="button" id="lbPrev" class="btn" data-nav="lightbox">Previous</div>
@@ -369,7 +382,9 @@ body.rail-pinned .main{margin-left:13rem}
     lbIndex: 0,
     lbSeq: 0,
     lbSliding: false,
-    lbSlideTimer: null
+    lbSlideTimer: null,
+    lbBarToggledAt: 0,
+    lbPointerInControls: false
   };
 
   var ICONS = {
@@ -378,6 +393,7 @@ body.rail-pinned .main{margin-left:13rem}
     shows: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
     photos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>',
     videos: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>',
     ask: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V21c0 .55.45 1 1 1s1-.45 1-1v-3.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>',
     pin: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>',
@@ -2200,6 +2216,10 @@ body.rail-pinned .main{margin-left:13rem}
       updateAudioButton();
       v.play().catch(function () {});
     };
+    v.onplay = function () {
+      if (isOsdVisible()) showOsd(false);
+      updateOsdClock();
+    };
     v.ontimeupdate = updateOsdClock;
     v.onended = function () { handleVideoEnded(); };
     v.onerror = function () {
@@ -2425,6 +2445,7 @@ body.rail-pinned .main{margin-left:13rem}
     var v = el("video");
     v.onerror = null;
     v.onloadedmetadata = null;
+    v.onplay = null;
     v.ontimeupdate = null;
     v.onended = null;
     v.pause();
@@ -2487,6 +2508,7 @@ body.rail-pinned .main{margin-left:13rem}
       if (!isPlayerControlNode(e.target)) hideOsd();
     } else {
       showOsd(true);
+      if (!state.focusedEl || !el("osd").contains(state.focusedEl)) setFocus(el("osdPlay"));
     }
   };
   el("player").onmousemove = function (e) {
@@ -2498,8 +2520,6 @@ body.rail-pinned .main{margin-left:13rem}
     state.playerMouseY = e.clientY;
     state.lastPointerTime = now;
     if (isOsdVisible()) {
-      showOsd(false);
-    } else if (now - state.osdHiddenAt >= 1000 && dist >= 48) {
       showOsd(false);
     }
   };
@@ -2646,6 +2666,23 @@ body.rail-pinned .main{margin-left:13rem}
     applyVoiceText(text);
   };
 
+  function renderPersonalThumb(it) {
+    var isFolder = it.kind === "folder";
+    var thumbs = isFolder && it.thumbs && it.thumbs.length ? it.thumbs.slice(0, 4) : [];
+    var badge = isFolder ? '<div class="badge-folder">' + ICONS.folder + "</div>" : "";
+    if (thumbs.length) {
+      var cells = "";
+      for (var i = 0; i < thumbs.length; i++) {
+        cells += '<div class="collage-cell"><img loading="lazy" decoding="async" src="' + esc(thumbs[i]) + '" alt=""></div>';
+      }
+      return '<div class="thumb-wrap"><div class="thumb-collage c' + thumbs.length + '">' + cells + "</div>" + badge + "</div>";
+    }
+    if (it.thumb) {
+      return '<div class="thumb-wrap"><img loading="lazy" decoding="async" src="' + esc(it.thumb) + '" alt="">' + badge + "</div>";
+    }
+    return '<div class="thumb-wrap"><div class="thumb-fallback">' + esc(it.title) + "</div>" + badge + "</div>";
+  }
+
   function loadPhotos() {
     api("/tv/api/photos").then(function (data) {
       var items = data.items || [];
@@ -2653,7 +2690,7 @@ body.rail-pinned .main{margin-left:13rem}
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         html += '<div role="button" class="card landscape" data-nav="main" data-personal-kind="' + esc(it.kind) + '" data-personal-id="' + esc(it.id) + '" data-personal-title="' + esc(it.title) + '">' +
-          '<div class="thumb-wrap">' + (it.thumb ? '<img loading="lazy" decoding="async" src="' + esc(it.thumb) + '" alt="">' : '<div class="thumb-fallback">' + esc(it.title) + "</div>") + "</div>" +
+          renderPersonalThumb(it) +
           '<div class="card-title">' + esc(it.title) + "</div>" +
           (it.count != null ? '<div class="card-sub">' + esc(it.count) + " photos</div>" : "") +
           "</div>";
@@ -2673,7 +2710,7 @@ body.rail-pinned .main{margin-left:13rem}
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         html += '<div role="button" class="card landscape" data-nav="main" data-personal-kind="folder" data-personal-id="' + esc(it.id) + '" data-personal-title="' + esc(it.title) + '">' +
-          '<div class="thumb-wrap"><div class="thumb-fallback">' + esc(it.title) + "</div></div>" +
+          renderPersonalThumb(it) +
           '<div class="card-title">' + esc(it.title) + "</div></div>";
       }
       html += "</div>";
@@ -2708,7 +2745,7 @@ body.rail-pinned .main{margin-left:13rem}
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         html += '<div role="button" class="card landscape" data-nav="main" data-f-idx="' + i + '">' +
-          '<div class="thumb-wrap">' + (it.thumb ? '<img loading="lazy" decoding="async" src="' + esc(it.thumb) + '" alt="">' : '<div class="thumb-fallback">' + esc(it.title) + "</div>") + "</div>" +
+          renderPersonalThumb(it) +
           '<div class="card-title">' + esc(it.title) + "</div></div>";
       }
       html += "</div>";
@@ -2763,21 +2800,48 @@ body.rail-pinned .main{margin-left:13rem}
     }).catch(function () { toast("Could not load album."); });
   }
 
+  function isLightboxBarVisible() {
+    return !el("lightboxBar").classList.contains("hidden");
+  }
+
+  function hideLightboxBar() {
+    state.lbBarToggledAt = Date.now();
+    el("lightboxBar").classList.add("hidden");
+  }
+
+  function showLightboxBar(isManualToggle) {
+    el("lightboxBar").classList.remove("hidden");
+    if (isManualToggle) state.lbBarToggledAt = Date.now();
+  }
+
+  function isLightboxControlNode(node) {
+    var cur = node;
+    while (cur && cur !== document) {
+      if (cur.id === "lightboxBar") return true;
+      if (cur.getAttribute && cur.getAttribute("data-nav") === "lightbox") return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function openLightbox(items, idx, autoSlide) {
     if (!items || !items.length) return;
     stopEdgeScroll();
     clearTimeout(state.lbSlideTimer);
     state.lbSlideTimer = null;
     state.lbSliding = !!autoSlide;
+    state.lbBarToggledAt = 0;
+    state.lbPointerInControls = false;
     state.lbItems = items;
     state.lbIndex = idx;
     state.layer = "lightbox";
     state.railHovered = false;
     updateRailExpanded();
     el("lbSlide").textContent = state.lbSliding ? "Pause Slide" : "Slideshow";
+    el("lightboxBar").classList.toggle("hidden", state.lbSliding);
     el("lightbox").classList.add("open");
     renderLightboxFrame();
-    setFocus(el("lbNext") || el("lbClose"));
+    setFocus(el(state.lbSliding ? "lbSlide" : "lbNext") || el("lbClose"));
   }
 
   function setLightboxStatus(msg) {
@@ -2846,7 +2910,12 @@ body.rail-pinned .main{margin-left:13rem}
     state.lbSlideTimer = null;
     state.lbSliding = !state.lbSliding;
     el("lbSlide").textContent = state.lbSliding ? "Pause Slide" : "Slideshow";
-    if (state.lbSliding) scheduleNextSlide(state.lbSeq);
+    if (state.lbSliding) {
+      hideLightboxBar();
+      scheduleNextSlide(state.lbSeq);
+    } else {
+      showLightboxBar(false);
+    }
   }
 
   function closeLightbox() {
@@ -2855,6 +2924,7 @@ body.rail-pinned .main{margin-left:13rem}
     clearTimeout(state.lbSlideTimer);
     state.lbSlideTimer = null;
     setLightboxStatus("");
+    el("lightboxBar").classList.remove("hidden");
     el("lightboxImg").removeAttribute("src");
     el("lightbox").classList.remove("open");
     state.layer = "main";
@@ -2866,6 +2936,19 @@ body.rail-pinned .main{margin-left:13rem}
   el("lbNext").onclick = function () { state.lbIndex = (state.lbIndex + 1) % state.lbItems.length; renderLightboxFrame(); };
   el("lbSlide").onclick = toggleSlideshow;
   el("lbClose").onclick = closeLightbox;
+  el("lightbox").onclick = function (e) {
+    if (state.layer !== "lightbox") return;
+    if (Date.now() - state.lbBarToggledAt < 250) return;
+    if (isLightboxBarVisible()) {
+      if (!isLightboxControlNode(e.target)) hideLightboxBar();
+    } else {
+      showLightboxBar(true);
+      setFocus(el(state.lbSliding ? "lbSlide" : "lbNext") || el("lbClose"));
+    }
+  };
+  el("lightbox").onmousemove = function (e) {
+    state.lbPointerInControls = isLightboxControlNode(e.target);
+  };
 
   function navigate(view) {
     stopEdgeScroll();
@@ -2987,14 +3070,13 @@ body.rail-pinned .main{margin-left:13rem}
         closeWebPlayer();
         return;
       }
-      if (!osdVisible) {
-        if (e.key === "Enter" || e.keyCode === 13 ||
-            e.key === "ArrowLeft" || e.keyCode === 37 ||
-            e.key === "ArrowRight" || e.keyCode === 39 ||
-            e.key === "ArrowUp" || e.keyCode === 38 ||
-            e.key === "ArrowDown" || e.keyCode === 40) {
+      if (!osdVisible && !el("nextUp").classList.contains("show")) {
+        if (e.key === "Enter" || e.keyCode === 13) {
           e.preventDefault();
-          if (Date.now() - state.osdToggledAt >= 250) showOsd(true);
+          if (Date.now() - state.osdToggledAt >= 250) {
+            showOsd(true);
+            if (!state.focusedEl || !el("osd").contains(state.focusedEl)) setFocus(el("osdPlay"));
+          }
         }
         return;
       }
@@ -3003,7 +3085,7 @@ body.rail-pinned .main{margin-left:13rem}
           e.preventDefault();
           return;
         }
-        if (state.lastPointerTime > prevKeyTime && !state.playerPointerInControls) {
+        if ((state.pointerMode || state.lastPointerTime > prevKeyTime) && !state.playerPointerInControls && !el("nextUp").classList.contains("show")) {
           e.preventDefault();
           hideOsd();
           return;
@@ -3012,6 +3094,33 @@ body.rail-pinned .main{margin-left:13rem}
       showOsd(false);
     } else if (state.layer === "player") {
       showOsd(false);
+    } else if (state.layer === "lightbox") {
+      var lbVisible = isLightboxBarVisible();
+      if (e.key === "Backspace" || e.key === "Escape" || e.keyCode === 461 || e.keyCode === 10009) {
+        if (window.handleNativeBack()) e.preventDefault();
+        return;
+      }
+      if (!lbVisible) {
+        if (e.key === "Enter" || e.keyCode === 13) {
+          e.preventDefault();
+          if (Date.now() - state.lbBarToggledAt >= 250) {
+            showLightboxBar(true);
+            setFocus(el(state.lbSliding ? "lbSlide" : "lbNext") || el("lbClose"));
+          }
+        }
+        return;
+      }
+      if (e.key === "Enter" || e.keyCode === 13) {
+        if (Date.now() - state.lbBarToggledAt < 250) {
+          e.preventDefault();
+          return;
+        }
+        if ((state.pointerMode || state.lastPointerTime > prevKeyTime) && !state.lbPointerInControls) {
+          e.preventDefault();
+          hideLightboxBar();
+          return;
+        }
+      }
     }
     if (e.key === "ArrowLeft" || e.keyCode === 37) { e.preventDefault(); moveFocus("left"); }
     else if (e.key === "ArrowRight" || e.keyCode === 39) { e.preventDefault(); moveFocus("right"); }
@@ -3020,7 +3129,7 @@ body.rail-pinned .main{margin-left:13rem}
     else if (e.key === "Enter" || e.keyCode === 13) {
       e.preventDefault();
       if (state.pointerMode && document.body.classList.contains("tv-mode") &&
-          (state.layer === "main" || state.layer === "overlay")) {
+          (state.layer === "main" || state.layer === "overlay" || state.layer === "lightbox" || state.layer === "player")) {
         // Activate what is under the pointer, not a focus that lags behind it.
         var under = pointerEnterTarget();
         clearTimeout(state.pointerEnter);

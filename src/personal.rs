@@ -100,6 +100,114 @@ pub(crate) fn folder_tile(app: &Pilot, id: &str, title: &str, shield: bool) -> V
     json!({"title":title,"icon":"folder","action":format!("content:{}/msx/folders/{id}?shield={shield}",app.base)})
 }
 
+pub(crate) fn folder_preview_urls(
+    app: &Pilot,
+    db: &rusqlite::Connection,
+    folder_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    let ids = folder_preview_ids(db, folder_id, limit)?;
+    Ok(ids
+        .into_iter()
+        .map(|id| format!("{}/media/album-preview/{id}/thumb.jpg", app.base))
+        .collect())
+}
+
+fn folder_preview_ids(
+    db: &rusqlite::Connection,
+    folder_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt_media =
+        db.prepare_cached("SELECT id FROM personal WHERE parent=?1 AND kind IN ('image','clip') LIMIT ?2")?;
+    let mut stmt_dirs =
+        db.prepare_cached("SELECT id FROM personal WHERE parent=?1 AND kind='folder' LIMIT 8")?;
+
+    let mut out = Vec::with_capacity(limit);
+    let mut query_media = |dir: &str, max: usize| -> rusqlite::Result<Vec<String>> {
+        stmt_media
+            .query_map(params![dir, max as i64], |r| r.get::<_, String>(0))?
+            .collect()
+    };
+    let mut query_dirs = |dir: &str| -> rusqlite::Result<Vec<String>> {
+        stmt_dirs
+            .query_map([dir], |r| r.get::<_, String>(0))?
+            .collect()
+    };
+
+    for id in query_media(folder_id, limit)? {
+        if out.len() == limit {
+            return Ok(out);
+        }
+        out.push(id);
+    }
+    if out.len() == limit {
+        return Ok(out);
+    }
+
+    let child_dirs = query_dirs(folder_id)?;
+    let mut visits = 0usize;
+    let mut stack_queue: Vec<(String, u8)> = Vec::new();
+
+    // First pass: pick one preview from each direct subfolder for variety.
+    for sub in &child_dirs {
+        if out.len() == limit || visits >= 32 {
+            break;
+        }
+        let mut cursor = vec![(sub.clone(), 0u8)];
+        let mut found = None;
+        while let Some((dir, depth)) = cursor.pop() {
+            if visits >= 32 {
+                break;
+            }
+            visits += 1;
+            if let Some(id) = query_media(&dir, 1)?.into_iter().next() {
+                found = Some(id);
+                break;
+            }
+            if depth < 4 {
+                let mut nested = query_dirs(&dir)?;
+                nested.reverse();
+                for n in nested {
+                    cursor.push((n, depth + 1));
+                }
+            }
+        }
+        if let Some(id) = found
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+        stack_queue.push((sub.clone(), 0));
+    }
+
+    // Second pass: fill any remaining slots if there were fewer subfolders than `limit`.
+    let mut idx = 0usize;
+    while out.len() < limit && idx < stack_queue.len() && visits < 48 {
+        let (dir, depth) = stack_queue[idx].clone();
+        idx += 1;
+        visits += 1;
+        for id in query_media(&dir, limit)? {
+            if !out.contains(&id) {
+                out.push(id);
+                if out.len() == limit {
+                    return Ok(out);
+                }
+            }
+        }
+        if depth < 4 {
+            for n in query_dirs(&dir)? {
+                stack_queue.push((n, depth + 1));
+            }
+        }
+    }
+
+    Ok(out)
+}
+
 pub(crate) async fn homes(State(app): App, Query(q): Query<Browse>) -> ApiResult<Json<Value>> {
     let items = ["home", "misc"]
         .iter()
@@ -452,5 +560,51 @@ pub(crate) async fn preview(
             req,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn folder_previews_spread_across_subfolders_and_fill_nested() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE personal (id TEXT PRIMARY KEY,source TEXT NOT NULL,parent TEXT NOT NULL,path TEXT NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL,stamp TEXT NOT NULL);
+             CREATE INDEX personal_parent_kind ON personal(parent, kind);
+             INSERT INTO personal VALUES
+               ('f-a','photo','photo','A','A','folder',''),
+               ('f-b','photo','photo','B','B','folder',''),
+               ('f-c','photo','photo','C','C','folder',''),
+               ('f-c1','photo','f-c','C/1','1','folder',''),
+               ('img-a1','photo','f-a','A/1.jpg','1.jpg','image','1-1'),
+               ('img-a2','photo','f-a','A/2.jpg','2.jpg','image','1-1'),
+               ('img-b1','photo','f-b','B/1.jpg','1.jpg','image','1-1'),
+               ('img-c1','photo','f-c1','C/1/1.jpg','1.jpg','image','1-1'),
+               ('img-c2','photo','f-c1','C/1/2.jpg','2.jpg','image','1-1'),
+               ('clip-1','home','home','v1.mp4','v1.mp4','clip','1-1');",
+        )
+        .unwrap();
+
+        // Root photo folder picks one from each subfolder (A, B, C/1) then fills to 4.
+        let root = folder_preview_ids(&db, "photo", 4).unwrap();
+        assert_eq!(root.len(), 4);
+        assert!(root.contains(&"img-a1".to_string()));
+        assert!(root.contains(&"img-b1".to_string()));
+        assert!(root.contains(&"img-c1".to_string()));
+
+        // Nested folder with a single subfolder still gathers multiple images from inside it.
+        let nested = folder_preview_ids(&db, "f-c", 4).unwrap();
+        assert_eq!(nested, vec!["img-c1", "img-c2"]);
+
+        // Video root folder returns its clip.
+        let videos = folder_preview_ids(&db, "home", 4).unwrap();
+        assert_eq!(videos, vec!["clip-1"]);
+
+        // Empty folder returns no previews.
+        let empty = folder_preview_ids(&db, "missing", 4).unwrap();
+        assert!(empty.is_empty());
     }
 }

@@ -349,6 +349,7 @@ pub fn open_pilot(
              title TEXT NOT NULL,kind TEXT NOT NULL,stamp TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS personal_source ON personal(source);
          CREATE INDEX IF NOT EXISTS personal_parent ON personal(parent);
+         CREATE INDEX IF NOT EXISTS personal_parent_kind ON personal(parent, kind);
          CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS playback (
              profile TEXT NOT NULL,

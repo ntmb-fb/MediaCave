@@ -1158,46 +1158,58 @@ fn local_search_answer(
 }
 
 async fn photos(State(app): App) -> ApiResult<Json<Value>> {
-    let mut items: Vec<Value> = app
-        .library
-        .albums
-        .iter()
-        .map(|(id, album)| {
-            json!({
-                "kind": "album",
-                "id": id,
-                "title": album.title,
-                "count": album.photos.len(),
-                "thumb": format!("{}/media/thumbnail/{id}/0.jpg", app.base),
+    tokio::task::block_in_place(|| {
+        let mut items: Vec<Value> = app
+            .library
+            .albums
+            .iter()
+            .map(|(id, album)| {
+                json!({
+                    "kind": "album",
+                    "id": id,
+                    "title": album.title,
+                    "count": album.photos.len(),
+                    "thumb": format!("{}/media/thumbnail/{id}/0.jpg", app.base),
+                })
             })
-        })
-        .collect();
-    if app.personal.contains_key("photo") {
-        items.insert(
-            0,
-            json!({
-                "kind": "folder",
-                "id": "photo",
-                "title": personal::root_title("photo"),
-            }),
-        );
-    }
-    Ok(Json(json!({ "items": items })))
+            .collect();
+        if app.personal.contains_key("photo") {
+            let db = app.database();
+            let thumbs = personal::folder_preview_urls(&app, &db, "photo", 4).map_err(internal)?;
+            items.insert(
+                0,
+                json!({
+                    "kind": "folder",
+                    "id": "photo",
+                    "title": personal::root_title("photo"),
+                    "thumb": thumbs.first(),
+                    "thumbs": thumbs,
+                }),
+            );
+        }
+        Ok(Json(json!({ "items": items })))
+    })
 }
 
 async fn home_videos(State(app): App) -> ApiResult<Json<Value>> {
-    let items: Vec<Value> = ["home", "misc"]
-        .iter()
-        .filter(|id| app.personal.contains_key(**id))
-        .map(|id| {
-            json!({
+    tokio::task::block_in_place(|| {
+        let db = app.database();
+        let mut items = Vec::new();
+        for id in ["home", "misc"] {
+            if !app.personal.contains_key(id) {
+                continue;
+            }
+            let thumbs = personal::folder_preview_urls(&app, &db, id, 4).map_err(internal)?;
+            items.push(json!({
                 "kind": "folder",
                 "id": id,
                 "title": personal::root_title(id),
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "items": items })))
+                "thumb": thumbs.first(),
+                "thumbs": thumbs,
+            }));
+        }
+        Ok(Json(json!({ "items": items })))
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -1214,39 +1226,53 @@ async fn folder(
     tokio::task::block_in_place(|| {
         let (_, title) = personal::folder_info(&app, &id)?;
         let db = app.database();
-        let mut stmt = db
-            .prepare(
-                "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration,i.path
-                 FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
-                 ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE, i.id LIMIT 121 OFFSET ?3",
-            )
-            .map_err(internal)?;
-        let rows = stmt
-            .query_map(params![app.profile, id, q.offset], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, f64>(3)?,
-                    r.get::<_, bool>(4)?,
-                    r.get::<_, Option<f64>>(5)?,
-                    r.get::<_, String>(6)?,
-                ))
-            })
-            .map_err(internal)?;
+        let raw_rows: Vec<_> = {
+            let mut stmt = db
+                .prepare(
+                    "SELECT i.id,i.title,i.kind,coalesce(p.position,0),coalesce(p.watched,0),p.duration,i.path
+                     FROM personal i LEFT JOIN playback p ON p.movie=i.id AND p.profile=?1 WHERE parent=?2
+                     ORDER BY i.kind='folder' DESC, i.title COLLATE NOCASE, i.id LIMIT 121 OFFSET ?3",
+                )
+                .map_err(internal)?;
+            let rows = stmt
+                .query_map(params![app.profile, id, q.offset], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, f64>(3)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, Option<f64>>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                })
+                .map_err(internal)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?
+        };
         let mut items = Vec::new();
         let mut has_more = false;
-        for (idx, row) in rows.enumerate() {
-            let (key, name, kind, position, watched, duration, path) = row.map_err(internal)?;
+        for (idx, (key, name, kind, position, watched, duration, path)) in
+            raw_rows.into_iter().enumerate()
+        {
             if idx == 120 {
                 has_more = true;
                 break;
             }
+            let (thumb, thumbs) = if kind == "folder" {
+                let list = personal::folder_preview_urls(&app, &db, &key, 4).map_err(internal)?;
+                (list.first().cloned(), Some(list))
+            } else {
+                (
+                    Some(format!("{}/media/album-preview/{key}/thumb.jpg", app.base)),
+                    None,
+                )
+            };
             items.push(json!({
                 "id": key,
                 "title": name,
                 "kind": kind,
-                "thumb": if kind == "folder" { None } else { Some(format!("{}/media/album-preview/{key}/thumb.jpg", app.base)) },
+                "thumb": thumb,
+                "thumbs": thumbs,
                 "view": if kind == "image" { Some(format!("{}/media/album-preview/{key}/view.jpg", app.base)) } else { None },
                 "video_url": (kind == "clip").then(|| asset_url(&app, "movie", &key, std::path::Path::new(&path))),
                 "position": position,

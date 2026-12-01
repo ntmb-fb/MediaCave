@@ -578,16 +578,26 @@ with tempfile.TemporaryDirectory() as tmp:
         ask = post_json(base + "/tv/api/ask", {"question": "Matrix", "history": []})
         assert any(m["id"] == matrix["id"] for m in ask["movies"])
 
-        # Personal sections + photo preview thumb/view + nPlayer same-dir SRT
-        assert get_json(base + "/tv/api/photos")["items"]
+        # Personal sections + photo/video folder thumbnails + photo preview thumb/view + nPlayer same-dir SRT
+        photos_items = get_json(base + "/tv/api/photos")["items"]
+        assert photos_items
+        photo_root_tile = next(x for x in photos_items if x["kind"] == "folder" and x["id"] == "photo")
+        assert photo_root_tile["thumb"] and photo_root_tile["thumbs"]
+        assert call(photo_root_tile["thumb"])[2].startswith(b"\xff\xd8\xff")
         photo_root = get_json(base + "/tv/api/folders/photo")["items"]
         trip_folder = next(x for x in photo_root if x["kind"] == "folder" and x["title"] == "Trip")
+        assert trip_folder["thumb"] and trip_folder["thumbs"]
+        assert call(trip_folder["thumb"])[2].startswith(b"\xff\xd8\xff")
         trip_img = next(x for x in get_json(f"{base}/tv/api/folders/{trip_folder['id']}")["items"] if x["kind"] == "image")
         assert call(trip_img["thumb"])[2].startswith(b"\xff\xd8\xff")
         assert call(trip_img["view"])[2].startswith(b"\xff\xd8\xff")
         srt_for_nplayer = call(f"{base}/media/movie/{embedded['id']}.srt")[2]
         assert b"-->" in srt_for_nplayer and not srt_for_nplayer.startswith(b"WEBVTT")
-        assert get_json(base + "/tv/api/home-videos")["items"]
+        home_items = get_json(base + "/tv/api/home-videos")["items"]
+        assert home_items
+        home_folder_tile = next(x for x in home_items if x["kind"] == "folder" and x["id"] == "home")
+        assert home_folder_tile["thumb"] and home_folder_tile["thumbs"]
+        assert call(home_folder_tile["thumb"])[2].startswith(b"\xff\xd8\xff")
         clip = get_json(base + "/tv/api/folders/home")["items"][0]
         assert clip["kind"] == "clip" and clip["video_url"].endswith(".mp4")
         assert call(clip["video_url"])[2] == (media / "baseline.mp4").read_bytes()
