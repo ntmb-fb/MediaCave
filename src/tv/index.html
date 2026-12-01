@@ -410,6 +410,12 @@ body.rail-pinned .main{margin-left:13rem}
     t._timer = setTimeout(function () { t.classList.remove("show"); }, 3400);
   }
 
+  function hideToast() {
+    var t = el("toast");
+    clearTimeout(t._timer);
+    t.classList.remove("show");
+  }
+
   function isAndroidTv() {
     if (window.MediaCaveAndroid) return true;
     var p = getQueryParam("platform");
@@ -2483,6 +2489,7 @@ body.rail-pinned .main{margin-left:13rem}
     if (!q) return;
     toast("Searching…");
     api("/tv/api/ask", { question: q, history: state.askHistory }).then(function (res) {
+      hideToast();
       state.askHistory.push({ question: q, answer: res.reply });
       state.askReply = res.reply;
       state.askMovies = res.movies || [];
