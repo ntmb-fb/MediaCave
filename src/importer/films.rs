@@ -486,15 +486,23 @@ impl Scan<'_> {
                 if let Some(imdb) = m.imdb_id {
                     assets["imdb_id"] = json!(imdb);
                 }
-                if poster.is_none()
-                    && let Some(p) = m.poster_path
-                {
-                    assets["tmdb_poster"] = json!(p);
-                }
-                if backdrop.is_none()
-                    && let Some(b) = m.backdrop_path
-                {
-                    assets["tmdb_backdrop"] = json!(b);
+                if tmdb_override.is_some() {
+                    tmdb::prefer_tmdb_art(
+                        &mut assets,
+                        m.poster_path.as_deref(),
+                        m.backdrop_path.as_deref(),
+                    );
+                } else {
+                    if poster.is_none()
+                        && let Some(p) = m.poster_path
+                    {
+                        assets["tmdb_poster"] = json!(p);
+                    }
+                    if backdrop.is_none()
+                        && let Some(b) = m.backdrop_path
+                    {
+                        assets["tmdb_backdrop"] = json!(b);
+                    }
                 }
             }
             if let Some(e) = episode {
@@ -561,15 +569,20 @@ impl Scan<'_> {
             if nfo.is_none() && tmdb_show.is_none() {
                 info["title"] = episode["show"].clone();
             }
-            let poster_value: Option<String> = poster_local
+            let tmdb_poster = tmdb_show
                 .as_ref()
-                .and_then(|p| p.strip_prefix(self.root).ok()?.to_str().map(str::to_owned))
-                .or_else(|| {
-                    tmdb_show
-                        .as_ref()
-                        .and_then(|s| s.poster_path.as_deref())
-                        .map(|p| format!("tmdb:{p}"))
-                });
+                .and_then(|s| s.poster_path.as_deref())
+                .filter(|p| tmdb::valid_image_path(p))
+                .map(|p| format!("tmdb:{p}"));
+            let local_poster = poster_local
+                .as_ref()
+                .and_then(|p| p.strip_prefix(self.root).ok()?.to_str().map(str::to_owned));
+            // A pinned TMDB match keeps its TMDB poster over a local file.
+            let poster_value = if tmdb_override.is_some() {
+                tmdb_poster.or(local_poster)
+            } else {
+                local_poster.or(tmdb_poster)
+            };
             self.db.execute("INSERT INTO shows(id,metadata,poster) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,poster=excluded.poster WHERE metadata!=excluded.metadata OR poster IS NOT excluded.poster",params![id,info.to_string(),poster_value])?;
             self.shows.insert(
                 id.to_owned(),

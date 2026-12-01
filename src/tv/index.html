@@ -333,9 +333,15 @@ body.rail-pinned .main{margin-left:13rem}
     focusedEl: null,
     lastMainEl: null,
     railHovered: false,
+    railHoverTimer: null,
+    railPointerInside: false,
     railPinned: false,
     lastMouseX: -1,
     lastMouseY: -1,
+    pointerX: -1,
+    pointerY: -1,
+    pointerMode: false,
+    pointerEnter: null,
     lastKeyTime: 0,
     lastPointerTime: 0,
     voiceTarget: "ask",
@@ -2814,6 +2820,7 @@ body.rail-pinned .main{margin-left:13rem}
     var prevKeyTime = state.lastKeyTime;
     state.lastKeyTime = Date.now();
     stopEdgeScroll();
+    if (e.keyCode >= 37 && e.keyCode <= 40) state.pointerMode = false;
     var ae = document.activeElement;
     var activeTag = ae && ae.tagName;
     if (activeTag === "INPUT") {
@@ -2902,6 +2909,21 @@ body.rail-pinned .main{margin-left:13rem}
     else if (e.key === "ArrowDown" || e.keyCode === 40) { e.preventDefault(); moveFocus("down"); }
     else if (e.key === "Enter" || e.keyCode === 13) {
       e.preventDefault();
+      if (state.pointerMode && document.body.classList.contains("tv-mode") &&
+          (state.layer === "main" || state.layer === "overlay")) {
+        // Activate what is under the pointer, not a focus that lags behind it.
+        var under = pointerEnterTarget();
+        clearTimeout(state.pointerEnter);
+        state.pointerEnter = null;
+        if (under) {
+          if (under !== state.focusedEl) setFocus(under, true);
+          state.pointerEnter = setTimeout(function () {
+            state.pointerEnter = null;
+            if (under.isConnected) under.click();
+          }, 300);
+        }
+        return;
+      }
       if (state.focusedEl) {
         if (state.focusedEl.tagName === "INPUT") state.focusedEl.focus();
         else state.focusedEl.click();
@@ -2935,12 +2957,21 @@ body.rail-pinned .main{margin-left:13rem}
     }
   });
 
+  // The rail expands only after the pointer rests on it. A short overshoot
+  // while aiming at a poster near the left edge must not cover that poster.
   el("rail").addEventListener("mouseenter", function () {
+    state.railPointerInside = true;
+    clearTimeout(state.railHoverTimer);
     if (state.layer !== "main" || Date.now() - state.lastKeyTime < 600) return;
-    state.railHovered = true;
-    updateRailExpanded();
+    state.railHoverTimer = setTimeout(function () {
+      if (!state.railPointerInside || state.layer !== "main") return;
+      state.railHovered = true;
+      updateRailExpanded();
+    }, 350);
   });
   el("rail").addEventListener("mouseleave", function () {
+    state.railPointerInside = false;
+    clearTimeout(state.railHoverTimer);
     state.railHovered = false;
     if (state.layer === "main" && state.focusedEl && state.focusedEl.getAttribute("data-nav") === "rail") {
       var fallback = (state.lastMainEl && state.lastMainEl.offsetParent !== null && el("main").contains(state.lastMainEl))
@@ -3086,7 +3117,36 @@ body.rail-pinned .main{margin-left:13rem}
     return null;
   }
 
+  // The LG pointer sends an Enter keydown and then a click for one OK press.
+  // pointerEnterTarget picks the item under the pointer. The native click
+  // then activates it once. If no click comes, a short timer activates it.
+  function pointerEnterTarget() {
+    if (state.pointerX < 0) return null;
+    var target = findNavTarget(document.elementFromPoint(state.pointerX, state.pointerY));
+    if (!target) return null;
+    var nav = target.getAttribute("data-nav");
+    if (state.layer === "main") return (nav === "main" || nav === "rail") ? target : null;
+    return nav === state.layer ? target : null;
+  }
+
+  function cancelPointerEnter() {
+    if (!state.pointerEnter) return;
+    clearTimeout(state.pointerEnter);
+    state.pointerEnter = null;
+  }
+  // A mousedown means the native click follows (on key release when OK is held).
+  document.addEventListener("mousedown", cancelPointerEnter, true);
+  document.addEventListener("click", cancelPointerEnter, true);
+
+  document.addEventListener("cursorStateChange", function (e) {
+    state.pointerMode = !!(e.detail && e.detail.visibility);
+  });
+
+  document.addEventListener("mousedown", stopEdgeScroll, true);
+
   document.addEventListener("mousemove", function (e) {
+    state.pointerX = e.clientX;
+    state.pointerY = e.clientY;
     var ae0 = document.activeElement;
     if (ae0 && ae0.tagName === "INPUT") { stopEdgeScroll(); return; }
     if (Date.now() - state.lastKeyTime < 600) return;
@@ -3095,6 +3155,7 @@ body.rail-pinned .main{margin-left:13rem}
     state.lastMouseX = e.clientX;
     state.lastMouseY = e.clientY;
     state.lastPointerTime = Date.now();
+    state.pointerMode = true;
     var target = findNavTarget(e.target);
     if (!target) return;
     if (state.trackMenuButton && !el("trackMenu").contains(target)) return;

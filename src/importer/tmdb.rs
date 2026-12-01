@@ -844,6 +844,28 @@ pub(crate) fn show_folder_name(db: &Connection, show_id: &str) -> Option<String>
         .map(str::to_owned)
 }
 
+/// Make TMDB artwork replace local artwork for a pinned movie match.
+/// A missing TMDB image keeps the local file.
+pub(crate) fn prefer_tmdb_art(assets: &mut Value, poster: Option<&str>, backdrop: Option<&str>) {
+    for (local, tmdb, path) in [
+        ("poster", "tmdb_poster", poster),
+        ("backdrop", "tmdb_backdrop", backdrop),
+    ] {
+        let Some(obj) = assets.as_object_mut() else {
+            return;
+        };
+        match path.filter(|p| valid_image_path(p)) {
+            Some(p) => {
+                obj.remove(local);
+                obj.insert(tmdb.to_owned(), json!(p));
+            }
+            None => {
+                obj.remove(tmdb);
+            }
+        }
+    }
+}
+
 pub(crate) fn fetch_movie_now(
     app: &Pilot,
     id: &str,
@@ -932,13 +954,12 @@ pub(crate) fn fetch_movie_now(
                 Some(&payload),
             );
         }
-        if explicit_tmdb_id.is_some() {
-            tx.execute(
-                "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'movie', ?2)",
-                params![id, m.tmdb_id as i64],
-            )
-            .map_err(internal)?;
-        }
+        // A manual fetch pins the match, so later imports keep it and its artwork.
+        tx.execute(
+            "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'movie', ?2)",
+            params![id, m.tmdb_id as i64],
+        )
+        .map_err(internal)?;
         let details = super::metadata::metadata(video_path, doc.as_ref(), id, Some(&m.info));
         let cur_assets_raw: String = tx
             .query_row("SELECT assets FROM film_assets WHERE id=?1", [id], |r| {
@@ -952,20 +973,11 @@ pub(crate) fn fetch_movie_now(
         } else if let Some(obj) = cur_assets.as_object_mut() {
             obj.remove("imdb_id");
         }
-        if cur_assets.get("poster").is_none_or(Value::is_null) {
-            if let Some(p) = &m.poster_path {
-                cur_assets["tmdb_poster"] = json!(p);
-            } else if let Some(obj) = cur_assets.as_object_mut() {
-                obj.remove("tmdb_poster");
-            }
-        }
-        if cur_assets.get("backdrop").is_none_or(Value::is_null) {
-            if let Some(b) = &m.backdrop_path {
-                cur_assets["tmdb_backdrop"] = json!(b);
-            } else if let Some(obj) = cur_assets.as_object_mut() {
-                obj.remove("tmdb_backdrop");
-            }
-        }
+        prefer_tmdb_art(
+            &mut cur_assets,
+            m.poster_path.as_deref(),
+            m.backdrop_path.as_deref(),
+        );
         tx.execute(
             "UPDATE movies SET metadata=?1 WHERE id=?2",
             params![details.to_string(), id],
@@ -1059,13 +1071,12 @@ pub(crate) fn fetch_show_now(
                 Some(&payload),
             );
         }
-        if explicit_tmdb_id.is_some() {
-            tx.execute(
-                "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'tv', ?2)",
-                params![show_id, s.tmdb_id as i64],
-            )
-            .map_err(internal)?;
-        }
+        // A manual fetch pins the match, so later imports keep it and its poster.
+        tx.execute(
+            "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'tv', ?2)",
+            params![show_id, s.tmdb_id as i64],
+        )
+        .map_err(internal)?;
         let mut meta = if explicit_tmdb_id.is_some() {
             json!({ "id": show_id, "title": fallback_title })
         } else {
@@ -1077,10 +1088,13 @@ pub(crate) fn fetch_show_now(
             }
         }
         meta["id"] = json!(show_id);
-        let next_poster = match poster_col.as_deref() {
-            Some(existing) if !existing.starts_with("tmdb:") => Some(existing.to_owned()),
-            _ => s.poster_path.as_deref().map(|p| format!("tmdb:{p}")),
-        };
+        // The user asked for TMDB info, so the TMDB poster replaces a local one.
+        let next_poster = s
+            .poster_path
+            .as_deref()
+            .filter(|p| valid_image_path(p))
+            .map(|p| format!("tmdb:{p}"))
+            .or(poster_col);
         tx.execute(
             "UPDATE shows SET metadata=?1, poster=?2 WHERE id=?3",
             params![meta.to_string(), next_poster, show_id],
@@ -1152,6 +1166,22 @@ mod tests {
         assert!(!valid_image_path("abc123.jpg"));
         assert!(!valid_image_path("/../secret.jpg"));
         assert!(!valid_image_path("/bad path.jpg"));
+    }
+
+    #[test]
+    fn pinned_tmdb_art_replaces_local_files() {
+        let mut assets =
+            json!({"video": "a.mkv", "poster": "a/poster.jpg", "backdrop": "a/fanart.jpg"});
+        prefer_tmdb_art(&mut assets, Some("/new.jpg"), None);
+        assert!(assets.get("poster").is_none());
+        assert_eq!(assets["tmdb_poster"], "/new.jpg");
+        assert_eq!(assets["backdrop"], "a/fanart.jpg");
+        assert!(assets.get("tmdb_backdrop").is_none());
+
+        let mut assets = json!({"poster": "a/poster.jpg", "tmdb_poster": "/old.jpg"});
+        prefer_tmdb_art(&mut assets, Some("../bad.jpg"), None);
+        assert_eq!(assets["poster"], "a/poster.jpg");
+        assert!(assets.get("tmdb_poster").is_none());
     }
 
     #[test]

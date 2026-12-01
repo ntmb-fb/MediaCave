@@ -16,10 +16,10 @@ jobs:
           persist-credentials: false
       - name: Check Rust and run unit tests
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --component clippy --component rustfmt
-          cargo +1.100.0 fmt --check
-          cargo +1.100.0 clippy --locked --all-targets -- -D warnings
-          cargo +1.100.0 test --locked
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          cargo +1.100.1 fmt --check
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.100.1 test --locked
       - name: Test the Intel image
         run: |
           docker buildx build --platform linux/amd64 --load -t mediacave-release .

@@ -465,13 +465,18 @@ fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
     {
         Some("no-store")
     } else if status.is_success()
+        && (path.starts_with("/media/poster/")
+            || path.starts_with("/media/backdrop/")
+            || path.starts_with("/media/show-poster/"))
+    {
+        // A TMDB fetch can change this artwork at the same URL, so the client
+        // must revalidate. The file server answers with 304 when nothing changed.
+        Some("private, no-cache")
+    } else if status.is_success()
         && (path == "/tv/logo.png"
             || path == "/tv/logo-mark.png"
             || path == "/tv/icon-192.png"
             || path == "/tv/icon-512.png"
-            || path.starts_with("/media/poster/")
-            || path.starts_with("/media/backdrop/")
-            || path.starts_with("/media/show-poster/")
             || path.starts_with("/media/album-preview/")
             || path.starts_with("/media/thumbnail/")
             || path.starts_with("/media/photo/"))
@@ -1563,6 +1568,14 @@ mod tests {
         );
         assert_eq!(
             cache_control("/media/poster/foo.jpg", StatusCode::OK),
+            Some("private, no-cache")
+        );
+        assert_eq!(
+            cache_control("/media/show-poster/show-1", StatusCode::OK),
+            Some("private, no-cache")
+        );
+        assert_eq!(
+            cache_control("/media/photo/foo.jpg", StatusCode::OK),
             Some("private, max-age=86400")
         );
         assert_eq!(
