@@ -1,5 +1,5 @@
 use crate::{
-    assistant, catalog, mcp, personal, series, subtitles_fetch,
+    assistant, catalog, personal, series, subtitles_fetch,
     tv::{ApiResult, App, Pilot, asset_url, internal, is_episode, movie_files},
 };
 use axum::{
@@ -1046,12 +1046,12 @@ async fn ask(State(app): App, Json(body): Json<AskBody>) -> ApiResult<Json<Value
             match client.answer(&app.db_path, &app.profile, &history, question) {
                 Ok(ans) => (ans.text, ans.movies),
                 Err(err) => {
-                    eprintln!("WebUI Ask AI: {err}");
-                    local_search_answer(&app, question)?
+                    eprintln!("WebUI Ask AI: {err:#}");
+                    local_search_answer(&app, question, LocalReason::AiFailed(format!("{err:#}")))?
                 }
             }
         } else {
-            local_search_answer(&app, question)?
+            local_search_answer(&app, question, LocalReason::NoAi)?
         };
 
         let mut movies = Vec::new();
@@ -1118,29 +1118,42 @@ async fn ask(State(app): App, Json(body): Json<AskBody>) -> ApiResult<Json<Value
     })
 }
 
-fn local_search_answer(app: &Pilot, question: &str) -> ApiResult<(String, Vec<String>)> {
-    let db = app.database();
-    let result = mcp::call_tool(
-        &db,
-        &app.profile,
-        "search_movies",
-        json!({ "query": question }),
-    )
-    .map_err(internal)?;
-    let ids: Vec<String> = result["movies"]
-        .as_array()
+enum LocalReason {
+    NoAi,
+    AiFailed(String),
+}
+
+/// Answers a question without AI. The filter understands title words, a genre,
+/// "unwatched" and a maximum runtime such as "under 1h30min".
+fn local_search_answer(
+    app: &Pilot,
+    question: &str,
+    reason: LocalReason,
+) -> ApiResult<(String, Vec<String>)> {
+    let filters = crate::ask::Filters::from_speech(question);
+    let entries = catalog::entries(&app.database(), &app.profile, None).map_err(internal)?;
+    let ids: Vec<String> = entries
         .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .filter(|entry| filters.matches(entry))
+        .map(|entry| entry.movie.id)
         .take(12)
         .collect();
-    let reply = if ids.is_empty() {
-        format!("No titles matched \"{question}\".")
+    let mut reply = if ids.is_empty() {
+        "No movies in your library matched.".to_owned()
     } else if ids.len() == 1 {
-        "Found 1 matching title in your library.".to_owned()
+        "Found 1 matching movie in your library.".to_owned()
     } else {
-        format!("Found {} matching titles in your library.", ids.len())
+        format!("Found {} matching movies in your library.", ids.len())
     };
+    match reason {
+        LocalReason::AiFailed(error) => reply.push_str(&format!(
+            " The AI provider failed ({error}), so MediaCave used local search. Check the key, model and balance in Library settings → Ask MediaCave."
+        )),
+        LocalReason::NoAi if ids.is_empty() => reply.push_str(
+            " Local search understands titles, genres, \"unwatched\" and lengths like \"under 1h30min\". For other questions, add an AI provider in Library settings → Ask MediaCave.",
+        ),
+        LocalReason::NoAi => {}
+    }
     Ok((reply, ids))
 }
 

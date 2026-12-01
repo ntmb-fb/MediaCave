@@ -2488,7 +2488,8 @@ body.rail-pinned .main{margin-left:13rem}
     q = (q || "").trim();
     if (!q) return;
     toast("Searching…");
-    api("/tv/api/ask", { question: q, history: state.askHistory }).then(function (res) {
+    // An AI answer can need several provider round trips, so wait longer than the default.
+    api("/tv/api/ask", { question: q, history: state.askHistory }, 70000).then(function (res) {
       hideToast();
       state.askHistory.push({ question: q, answer: res.reply });
       state.askReply = res.reply;

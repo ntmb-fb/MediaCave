@@ -206,7 +206,8 @@ pub(crate) fn client(db: &Connection) -> Result<Option<Client>> {
     let provider = serde_json::from_value(json!(name))?;
     let agent = ureq::Agent::config_builder()
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
     Ok(Some(Client {
@@ -359,14 +360,42 @@ impl Client {
         } else {
             request.header("Authorization", format!("Bearer {}", self.key))
         };
-        let mut response = request.send(serde_json::to_string(body)?)?;
+        let mut response = request
+            .send(serde_json::to_string(body)?)
+            .map_err(|err| match err {
+                ureq::Error::Timeout(_) => anyhow::anyhow!("the request timed out"),
+                ureq::Error::Io(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+                    anyhow::anyhow!("MediaCave could not connect to the provider ({err})")
+                }
+                other => other.into(),
+            })?;
+        let status = response.status().as_u16();
         let bytes = response
             .body_mut()
             .with_config()
             .limit(2 * 1024 * 1024)
             .read_to_vec()?;
-        Ok(serde_json::from_slice(&bytes)?)
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if status >= 400 {
+            anyhow::bail!("HTTP {status}: {}", error_message(&value));
+        }
+        ensure!(
+            !value.is_null(),
+            "the provider sent a response that is not JSON"
+        );
+        Ok(value)
     }
+}
+
+/// Finds the error text in an OpenAI, Claude, Gemini or DeepSeek error body.
+fn error_message(body: &Value) -> String {
+    let body = body.get(0).unwrap_or(body);
+    let message = body["error"]["message"]
+        .as_str()
+        .or_else(|| body["error"].as_str())
+        .or_else(|| body["message"].as_str())
+        .unwrap_or("no details");
+    message.chars().take(160).collect()
 }
 
 fn parse_tool_args(raw: &Value) -> Value {
@@ -429,6 +458,15 @@ fn tool_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_provider_error_messages() {
+        let deepseek = json!({"error":{"message":"Insufficient Balance","type":"unknown_error"}});
+        assert_eq!(error_message(&deepseek), "Insufficient Balance");
+        let gemini = json!([{"error":{"code":400,"message":"API key not valid"}}]);
+        assert_eq!(error_message(&gemini), "API key not valid");
+        assert_eq!(error_message(&Value::Null), "no details");
+    }
 
     #[test]
     fn spoken_question_uses_the_read_only_catalog_and_accepts_follow_up() {

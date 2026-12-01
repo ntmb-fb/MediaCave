@@ -238,7 +238,7 @@ fn search(
                 ));
             }
             Err(error) => {
-                eprintln!("Ask MediaCave provider error: {error}");
+                eprintln!("Ask MediaCave provider error: {error:#}");
                 note = Some(
                     "The AI provider did not answer. Check its key, model and quota in Settings.",
                 );
@@ -311,59 +311,103 @@ fn result_card(base: &str, shield: bool, entry: catalog::CatalogEntry) -> Value 
     item
 }
 
-struct Filters {
+pub(crate) struct Filters {
     words: Vec<String>,
     runtime: Option<u32>,
     unwatched: bool,
     genre: Option<&'static str>,
 }
 
+/// Words that carry no title or filter meaning in a spoken or typed request.
+const FILLER: &[&str] = &[
+    "please",
+    "find",
+    "show",
+    "me",
+    "recommend",
+    "suggest",
+    "a",
+    "an",
+    "the",
+    "some",
+    "any",
+    "movie",
+    "movies",
+    "film",
+    "films",
+    "i",
+    "want",
+    "to",
+    "watch",
+    "something",
+    "that",
+    "is",
+    "are",
+    "for",
+    "tonight",
+    "can",
+    "you",
+    "give",
+    "with",
+    "which",
+    "what",
+    "good",
+    "one",
+];
+
+/// Parses a duration such as `90 min`, `1h30min`, `1:30`, `1.5 hours`,
+/// `two hours` or `an hour and a half`, and returns it in minutes.
+fn duration_minutes(caps: &regex::Captures) -> Option<u32> {
+    fn number(raw: &str) -> Option<f64> {
+        match raw {
+            "a" | "an" | "one" => Some(1.0),
+            "two" => Some(2.0),
+            "three" => Some(3.0),
+            n => n.replace(',', ".").parse().ok(),
+        }
+    }
+    if let (Some(h), Some(m)) = (caps.name("ch"), caps.name("cm")) {
+        return Some(h.as_str().parse::<u32>().ok()? * 60 + m.as_str().parse::<u32>().ok()?);
+    }
+    if let Some(h) = caps.name("h") {
+        let mut minutes = number(h.as_str())? * 60.0;
+        if caps.name("half").is_some() {
+            minutes += 30.0;
+        }
+        if let Some(m) = caps.name("hm") {
+            minutes += m.as_str().parse::<f64>().ok()?;
+        }
+        return Some(minutes.round() as u32);
+    }
+    caps.name("m")?.as_str().parse().ok()
+}
+
 impl Filters {
-    fn from_speech(query: &str) -> Self {
+    pub(crate) fn from_speech(query: &str) -> Self {
         static RUNTIME: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"\b(?:under|less than|at most)\s+(\d{1,3}|one|two|three)\s+(hour(?:s)?|minute(?:s)?)\b").unwrap()
+            Regex::new(concat!(
+                r"\b(?:under|less than|shorter than|below|at most|max(?:imum)?|within|up to|no (?:more|longer) than)\s+",
+                r"(?:",
+                r"(?P<ch>\d{1,2}):(?P<cm>\d{2})",
+                r"|(?P<h>\d+(?:[.,]\d+)?|an?|one|two|three)\s*(?:hours?|hrs?|h)",
+                r"(?:\s*(?:and\s+)?(?P<half>a\s+half)",
+                r"|\s*(?:and\s+)?(?P<hm>\d{1,2})\s*(?:minutes?|mins?|m)?\b)?",
+                r"|(?P<m>\d{1,3})\s*(?:minutes?|mins?|m)\b",
+                r")"
+            ))
+            .unwrap()
         });
-        let query = query.to_lowercase();
-        let normalized = query
+        let lower = query.to_lowercase();
+        let runtime = RUNTIME.captures(&lower).and_then(|c| duration_minutes(&c));
+        let rest = RUNTIME.replace_all(&lower, " ");
+        let normalized = rest
             .split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let runtime = RUNTIME.captures(&normalized).and_then(|capture| {
-            let amount = match &capture[1] {
-                "one" => 1,
-                "two" => 2,
-                "three" => 3,
-                number => number.parse().ok()?,
-            };
-            Some(if capture[2].starts_with("hour") {
-                amount * 60
-            } else {
-                amount
-            })
-        });
-        let query = RUNTIME.replace_all(&normalized, "");
-        let mut words: Vec<_> = query
+        let mut words: Vec<_> = normalized
             .split_whitespace()
-            .filter(|word| {
-                !matches!(
-                    *word,
-                    "please"
-                        | "find"
-                        | "show"
-                        | "me"
-                        | "recommend"
-                        | "suggest"
-                        | "a"
-                        | "an"
-                        | "the"
-                        | "some"
-                        | "movie"
-                        | "movies"
-                        | "film"
-                        | "films"
-                )
-            })
+            .filter(|word| !FILLER.contains(word))
             .map(str::to_owned)
             .collect();
         let unwatched = words.iter().any(|word| word == "unwatched");
@@ -399,7 +443,7 @@ impl Filters {
         }
     }
 
-    fn matches(&self, entry: &catalog::CatalogEntry) -> bool {
+    pub(crate) fn matches(&self, entry: &catalog::CatalogEntry) -> bool {
         let movie = &entry.movie;
         let title = movie.title.to_lowercase();
         (!self.unwatched || !entry.playback.watched)
@@ -418,6 +462,36 @@ impl Filters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_runtime_limits_in_many_forms() {
+        for (query, minutes) in [
+            ("find a movie under 1h30min", 90),
+            ("Find a movie under 1h30", 90),
+            ("movies under 90 min", 90),
+            ("less than 1:45", 105),
+            ("under 1.5 hours", 90),
+            ("under two hours", 120),
+            ("shorter than an hour and a half", 90),
+            ("at most 1 hour 20 minutes", 80),
+        ] {
+            let filters = Filters::from_speech(query);
+            assert_eq!(filters.runtime, Some(minutes), "{query}");
+            assert!(filters.words.is_empty(), "{query}: {:?}", filters.words);
+        }
+    }
+
+    #[test]
+    fn keeps_title_genre_and_unwatched_filters() {
+        let f = Filters::from_speech("Find an unwatched thriller under two hours");
+        assert_eq!(
+            (f.runtime, f.unwatched, f.genre),
+            (Some(120), true, Some("Thriller"))
+        );
+        let f = Filters::from_speech("Marco Polo");
+        assert_eq!(f.words, ["marco", "polo"]);
+        assert_eq!(f.runtime, None);
+    }
 
     #[test]
     fn follow_up_preserves_shield_mode() {

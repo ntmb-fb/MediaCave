@@ -85,6 +85,8 @@ Type or speak the question on the phone and select **Search**. The answer shows 
 Select **Ask again** on a result page to continue the conversation.
 
 Without an AI provider, MediaCave searches the catalog on your NAS.
+This local search understands titles, genres, "unwatched" and lengths such as "under 1h30min" or "under two hours".
+If the AI provider fails, MediaCave uses local search and shows the error from the provider.
 For open questions, set up a provider:
 
 1. Open **Library settings → Ask MediaCave**.
