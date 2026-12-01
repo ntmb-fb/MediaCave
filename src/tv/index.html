@@ -324,6 +324,10 @@ body.rail-pinned .main{margin-left:13rem}
     tmdbPicker: null,
     tmdbSeq: 0,
     folderStack: [],
+    backStack: [],
+    currentAlbumId: null,
+    overlayBack: null,
+    askReturnId: null,
     askHistory: [],
     askMovies: [],
     askReply: "",
@@ -1044,6 +1048,91 @@ body.rail-pinned .main{margin-left:13rem}
     bindCardClicks(h);
   }
 
+  function homeButton(nav) {
+    return '<div role="button" class="btn" data-nav="' + nav + '" data-home="1">' + ICONS.home + "Home</div>";
+  }
+
+  function bindHomeButtons(root) {
+    var homes = root.querySelectorAll("[data-home]");
+    for (var i = 0; i < homes.length; i++) homes[i].onclick = goHome;
+  }
+
+  // Back history for pages in #main. Each entry restores one earlier page.
+  function pushBack() {
+    state.backStack.push({
+      view: state.view,
+      showId: state.currentShow ? state.currentShow.id : null,
+      season: state.currentSeason,
+      folderStack: state.folderStack.slice(),
+      albumId: state.currentAlbumId,
+      moviePage: state.moviePage,
+      showPage: state.showPage,
+      search: state.search
+    });
+  }
+
+  function restoreView(s) {
+    stopEdgeScroll();
+    clearTimeout(state.heroTimer);
+    clearTimeout(state.ambientTimer);
+    state.view = s.view;
+    state.lastMainEl = null;
+    state.focusedEl = null;
+    renderRail();
+    if (s.view === "home") {
+      api("/tv/api/bootstrap").then(function (b) { state.boot = b; renderHome(); });
+    } else if (s.view === "movies") {
+      state.moviePage = s.moviePage || 0;
+      state.search = s.search || "";
+      loadMovies();
+    } else if (s.view === "shows") {
+      state.showPage = s.showPage || 0;
+      loadShows();
+    } else if (s.view === "show" && s.showId) {
+      state.currentSeason = s.season;
+      openShow(s.showId);
+    } else if (s.view === "photos") {
+      state.folderStack = [];
+      loadPhotos();
+    } else if (s.view === "videos") {
+      state.folderStack = [];
+      loadHomeVideos();
+    } else if (s.view === "folder" && s.folderStack.length) {
+      state.folderStack = s.folderStack.slice();
+      openFolder(state.folderStack[state.folderStack.length - 1], 0);
+    } else if (s.view === "album" && s.albumId) {
+      openAlbum(s.albumId);
+    } else {
+      navigate("home");
+    }
+  }
+
+  function goBack() {
+    if (state.backStack.length) { restoreView(state.backStack.pop()); return true; }
+    if (state.view !== "home") { navigate("home"); return true; }
+    return false;
+  }
+
+  function goHome() {
+    if (state.layer === "overlay") closeOverlay();
+    navigate("home");
+  }
+
+  // Back from an overlay returns to the overlay that opened it (Ask results),
+  // otherwise it closes the overlay and shows the page below.
+  function overlayBack() {
+    if (state.overlayBack === "ask") {
+      state.overlayBack = null;
+      state.detailSeq += 1;
+      state.currentDetail = null;
+      renderAskOverlay();
+      var card = state.askReturnId && el("overlay").querySelector('[data-movie="' + state.askReturnId + '"]');
+      if (card) setFocus(card);
+      return;
+    }
+    closeOverlay();
+  }
+
   function bindCardClicks(root) {
     var movies = root.querySelectorAll("[data-movie]");
     for (var i = 0; i < movies.length; i++) {
@@ -1260,7 +1349,7 @@ body.rail-pinned .main{margin-left:13rem}
     el("main").scrollTop = 0;
     var showCards = el("main").querySelectorAll("[data-show]");
     for (var j = 0; j < showCards.length; j++) {
-      showCards[j].onclick = function () { openShow(this.getAttribute("data-show")); };
+      showCards[j].onclick = function () { pushBack(); state.currentSeason = null; openShow(this.getAttribute("data-show")); };
     }
     bindPager(function () {
       if (state.showPage > 0) { state.showPage--; renderShows(true); }
@@ -1293,7 +1382,7 @@ body.rail-pinned .main{margin-left:13rem}
     var s = state.currentShow;
     if (!s) return;
     if (s.poster) setAmbient(s.poster);
-    var html = '<div class="btn-row" style="margin-bottom:0.75rem"><div role="button" class="btn" data-nav="main" id="backShows">← TV Shows</div><div role="button" class="btn" data-nav="main" id="showFetchTmdb">Fetch TMDB info</div></div>';
+    var html = '<div class="btn-row" style="margin-bottom:0.75rem"><div role="button" class="btn" data-nav="main" id="backShows">← Back</div>' + homeButton("main") + '<div role="button" class="btn" data-nav="main" id="showFetchTmdb">Fetch TMDB info</div></div>';
     html += '<div class="hero" style="min-height:auto;padding-top:0"><div class="hero-title">' + esc(s.title) + "</div>" + originalLine(s, "hero-orig");
     if (s.overview) html += '<div class="hero-plot">' + esc(s.overview) + "</div>";
     html += "</div><div class='season-tabs'>";
@@ -1316,7 +1405,8 @@ body.rail-pinned .main{margin-left:13rem}
     html += "</div>";
     el("main").innerHTML = html;
     el("main").scrollTop = 0;
-    el("backShows").onclick = function () { state.currentSeason = null; navigate("shows"); };
+    el("backShows").onclick = goBack;
+    bindHomeButtons(el("main"));
     el("showFetchTmdb").onclick = function () {
       openTmdbPicker({
         kind: "tv",
@@ -1336,7 +1426,7 @@ body.rail-pinned .main{margin-left:13rem}
 
   function renderDetailsLoading(d) {
     var poster = d && (d.poster || d.backdrop);
-    var html = '<div class="btn-row" style="max-width:56rem;margin:0 auto"><div role="button" id="detClose" class="btn" data-nav="overlay">← Back</div></div>' +
+    var html = '<div class="btn-row" style="max-width:56rem;margin:0 auto"><div role="button" id="detClose" class="btn" data-nav="overlay">← Back</div>' + homeButton("overlay") + '</div>' +
       '<div class="detail-grid">' +
         '<div class="detail-poster">' + (poster ? '<img src="' + esc(poster) + '" alt="">' : '<div class="thumb-fallback">' + esc(d.title || "Loading…") + "</div>") + "</div>" +
         '<div class="detail-body">' +
@@ -1348,7 +1438,8 @@ body.rail-pinned .main{margin-left:13rem}
     el("overlay").innerHTML = html;
     el("overlay").scrollTop = 0;
     el("overlay").classList.add("open");
-    el("detClose").onclick = closeOverlay;
+    el("detClose").onclick = overlayBack;
+    bindHomeButtons(el("overlay"));
     setFocus(el("detClose"));
   }
 
@@ -1359,6 +1450,12 @@ body.rail-pinned .main{margin-left:13rem}
     clearTimeout(state.heroTimer);
     clearTimeout(state.ambientTimer);
 
+    if (state.layer !== "overlay") {
+      state.overlayBack = null;
+    } else if (el("askInput")) {
+      state.overlayBack = "ask";
+      state.askReturnId = id;
+    }
     var cached = state.cardMap[id] || { id: id, title: "Loading…" };
     state.currentDetail = cached;
     state.layer = "overlay";
@@ -1392,6 +1489,7 @@ body.rail-pinned .main{margin-left:13rem}
     clearInterval(state.askPoll);
     state.askPoll = null;
     state.currentDetail = null;
+    state.overlayBack = null;
     el("overlay").classList.remove("open");
     el("overlay").innerHTML = "";
     state.layer = "main";
@@ -1417,7 +1515,7 @@ body.rail-pinned .main{margin-left:13rem}
     var playLabel = d.position >= 1 ? "Resume at " + fmtTime(d.position) : "Play";
     var tmdbBtnLabel = d.tmdb_id ? "Change TMDB info" : "Fetch TMDB info";
     var html = (d.backdrop || d.poster ? '<div class="detail-backdrop"><img src="' + esc(d.backdrop || d.poster) + '" alt=""></div>' : "") +
-      '<div class="btn-row" style="max-width:56rem;margin:0 auto"><div role="button" id="detClose" class="btn" data-nav="overlay">← Back</div></div>' +
+      '<div class="btn-row" style="max-width:56rem;margin:0 auto"><div role="button" id="detClose" class="btn" data-nav="overlay">← Back</div>' + homeButton("overlay") + '</div>' +
       '<div class="detail-grid">' +
         '<div class="detail-poster">' + (d.poster ? '<img src="' + esc(d.poster) + '" alt="">' : '<div class="thumb-fallback">' + esc(d.title) + "</div>") + "</div>" +
         '<div class="detail-body">' +
@@ -1445,7 +1543,8 @@ body.rail-pinned .main{margin-left:13rem}
     el("overlay").innerHTML = html;
     el("overlay").classList.add("open");
     el("overlay").scrollTop = prevScroll;
-    el("detClose").onclick = closeOverlay;
+    el("detClose").onclick = overlayBack;
+    bindHomeButtons(el("overlay"));
     el("detPlay").onclick = function () { startPlayback(d); };
     if (el("detNplayer")) el("detNplayer").onclick = function () { launchNplayer(d); };
     el("detWatched").onclick = function () {
@@ -2450,8 +2549,8 @@ body.rail-pinned .main{margin-left:13rem}
     }).catch(function () {});
   }
 
-  function renderAskOverlay() {
-    var html = '<div class="btn-row" style="max-width:52rem;margin:0 auto"><div role="button" id="askClose" class="btn" data-nav="overlay">← Back</div></div>' +
+  function renderAskOverlay(focusResults) {
+    var html = '<div class="btn-row" style="max-width:52rem;margin:0 auto"><div role="button" id="askClose" class="btn" data-nav="overlay">← Back</div>' + homeButton("overlay") + '</div>' +
       '<div class="ask-grid">' +
         '<div>' +
           '<h1 style="font-size:1.8rem;font-weight:800;letter-spacing:-.03em;margin-bottom:0.4rem">Ask Bui’s Media Cave</h1>' +
@@ -2477,16 +2576,21 @@ body.rail-pinned .main{margin-left:13rem}
     el("askClose").onclick = closeOverlay;
     el("askMic").onclick = function () { startVoice("ask"); };
     el("askGo").onclick = function () { submitAsk(el("askInput").value); };
-    el("askInput").onkeydown = function (e) { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); this.blur(); submitAsk(this.value); } };
+    bindHomeButtons(el("overlay"));
     bindCardClicks(el("overlay"));
     state.focusedEl = null;
-    ensureFocus();
+    var first = focusResults && el("overlay").querySelector(".grid [data-movie]");
+    if (first) setFocus(first);
+    else if (focusResults) setFocus(el("askGo"));
+    else ensureFocus();
     updateOverlayScrollControls();
   }
 
   function submitAsk(q) {
     q = (q || "").trim();
     if (!q) return;
+    // Keep focus off Back while the search runs, so Enter cannot leave the page.
+    if (el("askGo")) setFocus(el("askGo"));
     toast("Searching…");
     // An AI answer can need several provider round trips, so wait longer than the default.
     api("/tv/api/ask", { question: q, history: state.askHistory }, 70000).then(function (res) {
@@ -2494,7 +2598,7 @@ body.rail-pinned .main{margin-left:13rem}
       state.askHistory.push({ question: q, answer: res.reply });
       state.askReply = res.reply;
       state.askMovies = res.movies || [];
-      if (state.layer === "overlay" && el("askInput")) renderAskOverlay();
+      if (state.layer === "overlay" && el("askInput")) renderAskOverlay(true);
     }).catch(function () { toast("Search failed."); });
   }
 
@@ -2586,8 +2690,9 @@ body.rail-pinned .main{margin-left:13rem}
       els[i].onclick = function () {
         var kind = this.getAttribute("data-personal-kind");
         var id = this.getAttribute("data-personal-id");
+        pushBack();
         if (kind === "album") openAlbum(id);
-        else { state.folderStack.push(id); openFolder(id, 0); }
+        else { state.folderStack = [id]; openFolder(id, 0); }
       };
     }
   }
@@ -2597,7 +2702,7 @@ body.rail-pinned .main{margin-left:13rem}
       state.view = "folder";
       var items = data.items || [];
       var images = items.filter(function (x) { return x.kind === "image"; });
-      var html = '<div class="grid-head"><div class="btn-row"><div role="button" id="folderBack" class="btn" data-nav="main">← Back</div><h1 class="view-title">' + esc(data.title) + "</h1></div>" +
+      var html = '<div class="grid-head"><div class="btn-row"><div role="button" id="folderBack" class="btn" data-nav="main">← Back</div>' + homeButton("main") + '<h1 class="view-title">' + esc(data.title) + "</h1></div>" +
         (images.length ? '<div role="button" id="folderSlide" class="btn primary" data-nav="main">Play Slideshow</div>' : "") + "</div>";
       html += '<div class="grid wide">';
       for (var i = 0; i < items.length; i++) {
@@ -2610,11 +2715,8 @@ body.rail-pinned .main{margin-left:13rem}
       if (data.has_more) html += '<div class="btn-row" style="margin-top:1rem"><div role="button" id="folderMore" class="btn primary" data-nav="main">Next Page</div></div>';
       el("main").innerHTML = html;
       el("main").scrollTop = 0;
-      el("folderBack").onclick = function () {
-        state.folderStack.pop();
-        if (state.folderStack.length) openFolder(state.folderStack[state.folderStack.length - 1], 0);
-        else navigate("photos");
-      };
+      el("folderBack").onclick = goBack;
+      bindHomeButtons(el("main"));
       if (el("folderSlide")) {
         el("folderSlide").onclick = function () {
           openLightbox(images.map(function (x) { return { title: x.title, image: x.view, thumb: x.thumb }; }), 0, true);
@@ -2625,7 +2727,7 @@ body.rail-pinned .main{margin-left:13rem}
       for (var j = 0; j < cards.length; j++) {
         cards[j].onclick = function () {
           var item = items[Number(this.getAttribute("data-f-idx"))];
-          if (item.kind === "folder") { state.folderStack.push(item.id); openFolder(item.id, 0); }
+          if (item.kind === "folder") { pushBack(); state.folderStack.push(item.id); openFolder(item.id, 0); }
           else if (item.kind === "clip") {
             startPlayback(item);
           } else {
@@ -2641,15 +2743,17 @@ body.rail-pinned .main{margin-left:13rem}
   function openAlbum(id) {
     api("/tv/api/albums/" + encodeURIComponent(id)).then(function (data) {
       state.view = "album";
+      state.currentAlbumId = id;
       var items = data.items || [];
-      var html = '<div class="grid-head"><div class="btn-row"><div role="button" id="albBack" class="btn" data-nav="main">← Photos</div><h1 class="view-title">' + esc(data.title) + '</h1></div><div role="button" id="albSlide" class="btn primary" data-nav="main">Play Slideshow</div></div><div class="grid wide">';
+      var html = '<div class="grid-head"><div class="btn-row"><div role="button" id="albBack" class="btn" data-nav="main">← Back</div>' + homeButton("main") + '<h1 class="view-title">' + esc(data.title) + '</h1></div><div role="button" id="albSlide" class="btn primary" data-nav="main">Play Slideshow</div></div><div class="grid wide">';
       for (var i = 0; i < items.length; i++) {
         html += '<div role="button" class="card landscape" data-nav="main" data-a-idx="' + i + '"><div class="thumb-wrap"><img loading="lazy" decoding="async" src="' + esc(items[i].thumb) + '" alt=""></div><div class="card-title">' + esc(items[i].title) + "</div></div>";
       }
       html += "</div>";
       el("main").innerHTML = html;
       el("main").scrollTop = 0;
-      el("albBack").onclick = function () { navigate("photos"); };
+      el("albBack").onclick = goBack;
+      bindHomeButtons(el("main"));
       el("albSlide").onclick = function () { openLightbox(items, 0, true); };
       var cards = el("main").querySelectorAll("[data-a-idx]");
       for (var j = 0; j < cards.length; j++) {
@@ -2770,6 +2874,7 @@ body.rail-pinned .main{margin-left:13rem}
     state.view = view;
     state.lastMainEl = null;
     state.focusedEl = null;
+    state.backStack = view === "home" ? [] : [{ view: "home" }];
     if (view === "movies") state.moviePage = 0;
     if (view === "shows") state.showPage = 0;
     renderRail();
@@ -2811,17 +2916,8 @@ body.rail-pinned .main{margin-left:13rem}
     if (state.layer === "player") { closeWebPlayer(); return true; }
     if (state.layer === "lightbox") { closeLightbox(); return true; }
     if (state.layer === "overlay" && state.tmdbPicker) { closeTmdbPicker(); return true; }
-    if (state.layer === "overlay") { closeOverlay(); return true; }
-    if (state.view === "show") { state.currentSeason = null; navigate("shows"); return true; }
-    if (state.view === "folder") {
-      state.folderStack.pop();
-      if (state.folderStack.length) openFolder(state.folderStack[state.folderStack.length - 1], 0);
-      else navigate("photos");
-      return true;
-    }
-    if (state.view === "album") { navigate("photos"); return true; }
-    if (state.view !== "home") { navigate("home"); return true; }
-    return false;
+    if (state.layer === "overlay") { overlayBack(); return true; }
+    return goBack();
   };
 
   document.addEventListener("keydown", function (e) {
@@ -2847,6 +2943,12 @@ body.rail-pinned .main{margin-left:13rem}
           e.preventDefault();
           ae.blur();
           runTmdbSearch(ae.value);
+        } else if (ae.id === "askInput") {
+          // Handle it here only. A second handler would see the blurred input
+          // and activate the focused button, which is often Back.
+          e.preventDefault();
+          ae.blur();
+          submitAsk(ae.value);
         }
         return;
       }
