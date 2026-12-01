@@ -10,7 +10,7 @@ html{font-size:16px}
 *{box-sizing:border-box}
 *:focus,*:focus-visible,*:active{outline:none !important}
 body{margin:0;min-height:100vh;color:var(--text);font:500 1rem/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;background:radial-gradient(circle at 75% 15%,#182032 0%,var(--bg) 55%) fixed}
-.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);height:100vh;padding:0.9rem 0.55rem;display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .18s ease-out;overflow:hidden}
+.rail{position:fixed;left:0;top:0;bottom:0;z-index:30;width:var(--rail-w);padding:0.9rem 0.55rem calc(0.9rem + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;background:var(--glass);border-right:1px solid var(--border);transition:width .18s ease-out;overflow-y:auto;overflow-x:hidden}
 .rail.expanded{width:13rem;box-shadow:18px 0 44px rgba(0,0,0,.72)}
 .rail.pinned{width:13rem;box-shadow:none}
 .brand{position:relative;display:flex;align-items:center;height:2.6rem;margin-bottom:0.65rem;padding:0 0.5rem;white-space:nowrap}
@@ -63,6 +63,12 @@ small,output{color:var(--muted)}
 #path{overflow-wrap:anywhere}
 details{margin-top:1.2rem}
 footer{margin:1.2rem 0}
+@media(max-height:760px){
+  .rail{padding:0.5rem 0.45rem calc(0.5rem + env(safe-area-inset-bottom,0px))}
+  .brand{height:2.1rem;margin-bottom:0.35rem}
+  .nav-item{padding:0.42rem 0.65rem;margin-bottom:0.18rem}
+  .nav-item svg{width:1.45rem;height:1.45rem}
+}
 summary{cursor:pointer}
 </style>
 <nav id="rail" class="rail" aria-label="Primary"></nav>
@@ -73,18 +79,22 @@ summary{cursor:pointer}
 <article id="stateWarning" hidden style="margin-bottom:16px;border-color:#d49a2a;background:#261f12"><strong>Warning: settings are not on persistent storage.</strong> Mount a NAS folder or Docker volume at <code>/state</code> (or set API keys via Docker Environment variables) so your API keys survive Docker updates.</article>
 <article style="margin-bottom:16px">
 <form id="tvDisplay"><h2>Display &amp; Scaling (per device)</h2>
-<p>Set items per page and UI scale separately for LG TV, NVIDIA Shield, and Web browsers.</p>
+<p>Set items per page and UI scale separately for LG TV, NVIDIA Shield, Web browsers, and PWA / iPhone &amp; Tablet.</p>
 <div class="bar"><label class="dev-lbl" for="lgPerPage">LG TV</label>
 <select id="lgPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15" selected>15 / page</option><option value="20">20 / page</option><option value="24">24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
-<select id="lgScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+<select id="lgScale" disabled><option value="25">25%</option><option value="35">35%</option><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
 </div>
 <div class="bar"><label class="dev-lbl" for="shieldPerPage">NVIDIA Shield</label>
 <select id="shieldPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15">15 / page</option><option value="20">20 / page</option><option value="24" selected>24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
-<select id="shieldScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+<select id="shieldScale" disabled><option value="25">25%</option><option value="35">35%</option><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
 </div>
 <div class="bar"><label class="dev-lbl" for="webPerPage">Web browser</label>
 <select id="webPerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15">15 / page</option><option value="20">20 / page</option><option value="24" selected>24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
-<select id="webScale" disabled><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+<select id="webScale" disabled><option value="25">25%</option><option value="35">35%</option><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
+</div>
+<div class="bar"><label class="dev-lbl" for="mobilePerPage">PWA / Phone &amp; Tablet</label>
+<select id="mobilePerPage" disabled><option value="8">8 / page</option><option value="10">10 / page</option><option value="12">12 / page</option><option value="15">15 / page</option><option value="20" selected>20 / page</option><option value="24">24 / page</option><option value="30">30 / page</option><option value="36">36 / page</option><option value="48">48 / page</option></select>
+<select id="mobileScale" disabled><option value="25">25%</option><option value="35">35%</option><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select>
 </div>
 <div class="bar"><button id="saveTvDisplay" class="primary" disabled>Save device display</button><small id="tvDisplayStatus" role="status"></small></div>
 </form>
@@ -186,14 +196,30 @@ summary{cursor:pointer}
     var p = "";
     try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
     if (p === "androidtv" || p === "android") return true;
-    return /Android/i.test(navigator.userAgent || "");
+    var ua = navigator.userAgent || "";
+    return /Android/i.test(ua) && /Android TV|SHIELD|GoogleTV|BRAVIA|AFT[A-Z]|SMART-TV|SmartTV|\bTV\b/i.test(ua);
+  }
+
+  function isAppleMobile() {
+    var ua = navigator.userAgent || "";
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    return navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1;
+  }
+
+  function isStandalonePwa() {
+    if (window.navigator && window.navigator.standalone === true) return true;
+    try {
+      return !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+    } catch (e) { return false; }
   }
 
   function detectClientKey() {
     if (isAndroidTv()) return "shield";
     var p = "";
     try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
-    if (p === "webos" || /Web0S|webOS/i.test(navigator.userAgent || "")) return "lg";
+    var ua = navigator.userAgent || "";
+    if (p === "webos" || /Web0S|webOS|SMART-TV|SmartTV|Tizen/i.test(ua)) return "lg";
+    if (p === "mobile" || isAppleMobile() || /Android/i.test(ua) || isStandalonePwa()) return "mobile";
     return "web";
   }
 
@@ -215,22 +241,18 @@ summary{cursor:pointer}
 
   function applyScale() {
     var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
-    var p = "";
-    try { p = localStorage.getItem("mediacave_platform") || ""; } catch (e) {}
-    var ua = navigator.userAgent || "";
-    var tv = !!(p === "webos" || p === "androidtv" || p === "android" || window.MediaCaveAndroid || /Web0S|webOS|SMART-TV|SmartTV|Tizen|Android/i.test(ua) || vw >= 1800);
     var client = detectClientKey();
     var rootPx = 16;
     if (client === "shield") {
       rootPx = Math.max(15, Math.min(26, Math.round(vw / 54)));
-    } else if (client === "lg" || tv) {
+    } else if (client === "lg") {
       rootPx = Math.max(24, Math.min(64, Math.round(vw / 64)));
     } else if (vw < 720) {
       rootPx = 14;
     }
     var map = loadCachedDisplay();
     var pct = (map && map[client] && Number(map[client].scale_percent)) || 100;
-    var scaled = Math.max(10, Math.min(96, Math.round(rootPx * pct / 100)));
+    var scaled = Math.max(4, Math.min(96, Math.round(rootPx * pct / 100)));
     document.documentElement.style.fontSize = scaled + "px";
   }
 
@@ -689,7 +711,7 @@ summary{cursor:pointer}
   }
 
   var tvDisplayForm = el("tvDisplay");
-  var tvIds = ["lgPerPage", "lgScale", "shieldPerPage", "shieldScale", "webPerPage", "webScale"];
+  var tvIds = ["lgPerPage", "lgScale", "shieldPerPage", "shieldScale", "webPerPage", "webScale", "mobilePerPage", "mobileScale"];
 
   function setTvDisplayControls(disabled) {
     for (var i = 0; i < tvIds.length; i++) el(tvIds[i]).disabled = disabled;
@@ -709,6 +731,10 @@ summary{cursor:pointer}
       el("webPerPage").value = String(data.web.per_page);
       el("webScale").value = String(data.web.scale_percent);
     }
+    if (data.mobile) {
+      el("mobilePerPage").value = String(data.mobile.per_page);
+      el("mobileScale").value = String(data.mobile.scale_percent);
+    }
     saveCachedDisplay(data);
     applyScale();
     setTvDisplayControls(false);
@@ -723,10 +749,11 @@ summary{cursor:pointer}
     call("save_tv_display", {
       lg: { per_page: Number(el("lgPerPage").value), scale_percent: Number(el("lgScale").value) },
       shield: { per_page: Number(el("shieldPerPage").value), scale_percent: Number(el("shieldScale").value) },
-      web: { per_page: Number(el("webPerPage").value), scale_percent: Number(el("webScale").value) }
+      web: { per_page: Number(el("webPerPage").value), scale_percent: Number(el("webScale").value) },
+      mobile: { per_page: Number(el("mobilePerPage").value), scale_percent: Number(el("mobileScale").value) }
     }).then(function (data) {
       showTvDisplay(data);
-      status.textContent = "Saved. Applied across Web, LG TV, and Shield.";
+      status.textContent = "Saved. Applied across Web, PWA/Mobile, LG TV, and Shield.";
     }, function (error) {
       status.textContent = error.message;
       setTvDisplayControls(false);

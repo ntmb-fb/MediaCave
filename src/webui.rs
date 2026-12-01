@@ -4,9 +4,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{StatusCode, header},
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +24,10 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
         .route("/tv/", get(index))
         .route("/tv/logo.png", get(logo_full))
         .route("/tv/logo-mark.png", get(logo_mark))
+        .route("/tv/icon-192.png", get(icon_192))
+        .route("/tv/icon-512.png", get(icon_512))
+        .route("/tv/manifest.webmanifest", get(manifest))
+        .route("/tv/sw.js", get(service_worker))
         .route("/tv/api/bootstrap", get(bootstrap))
         .route("/tv/api/movies", get(movies))
         .route("/tv/api/shows", get(shows))
@@ -35,6 +39,8 @@ pub(crate) fn routes() -> Router<Arc<Pilot>> {
         .route("/tv/api/progress/{id}", post(progress))
         .route("/tv/api/watched/{kind}/{id}", post(watched))
         .route("/tv/api/fetch-subtitles/{id}", post(fetch_subtitles))
+        .route("/tv/api/tmdb-search", get(tmdb_search))
+        .route("/tv/api/tmdb-thumb", get(tmdb_thumb))
         .route("/tv/api/fetch-tmdb/{id}", post(fetch_tmdb_movie))
         .route("/tv/api/shows/{id}/fetch-tmdb", post(fetch_tmdb_show))
         .route("/tv/api/ask", post(ask))
@@ -62,6 +68,40 @@ async fn logo_mark() -> impl IntoResponse {
     )
 }
 
+async fn icon_192() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("tv/icon-192.png").as_slice(),
+    )
+}
+
+async fn icon_512() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/png")],
+        include_bytes!("tv/icon-512.png").as_slice(),
+    )
+}
+
+async fn manifest() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        r##"{"name":"Bui’s Media Cave","short_name":"MediaCave","start_url":"/tv","scope":"/tv","display":"standalone","background_color":"#080a0f","theme_color":"#080a0f","icons":[{"src":"/tv/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},{"src":"/tv/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}"##,
+    )
+}
+
+async fn service_worker() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        "self.addEventListener('install',function(){self.skipWaiting();});self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim());});self.addEventListener('fetch',function(e){if(e.request.method!=='GET')return;var u=new URL(e.request.url);if(u.pathname.indexOf('/media/')===0||u.pathname.indexOf('/tv/api/')===0)return;e.respondWith(fetch(e.request));});",
+    )
+}
+
 struct MediaCard {
     movie: catalog::Movie,
     position: f64,
@@ -80,12 +120,17 @@ impl MediaCard {
             self.movie.original_title.as_deref(),
             self.movie.original_language.as_deref(),
         );
+        let romanized_title = crate::romanize::for_title(
+            self.movie.original_title.as_deref(),
+            self.movie.original_language.as_deref(),
+        );
         json!({
             "id": self.movie.id,
             "title": self.movie.title,
             "original_title": self.movie.original_title,
             "original_language": self.movie.original_language,
             "han_viet_title": han_viet_title,
+            "romanized_title": romanized_title,
             "year": self.movie.year,
             "runtime_minutes": self.movie.runtime_minutes,
             "overview": self.movie.overview,
@@ -171,7 +216,8 @@ fn load_cards(
                     .map(|sid| format!("{}/media/show-poster/{sid}", app.base))
             })
             .or_else(|| backdrop.clone());
-        let has_subtitles = pilot.map_or(imported_subs, |f| !f.subtitles.is_empty());
+        let has_subtitles =
+            pilot.map_or(imported_subs, |f| !f.subtitles.is_empty() || imported_subs);
         cards.push(MediaCard {
             movie,
             position,
@@ -340,12 +386,17 @@ async fn shows(State(app): App) -> ApiResult<Json<Value>> {
                 meta.original_title.as_deref(),
                 meta.original_language.as_deref(),
             );
+            let romanized_title = crate::romanize::for_title(
+                meta.original_title.as_deref(),
+                meta.original_language.as_deref(),
+            );
             items.push(json!({
                 "id": id,
                 "title": meta.title,
                 "original_title": meta.original_title,
                 "original_language": meta.original_language,
                 "han_viet_title": han_viet_title,
+                "romanized_title": romanized_title,
                 "year": meta.year,
                 "overview": meta.overview,
                 "genres": meta.genres,
@@ -418,16 +469,23 @@ async fn show_details(State(app): App, Path(id): Path<String>) -> ApiResult<Json
             .into_iter()
             .map(|(season, episodes)| json!({ "season": season, "episodes": episodes }))
             .collect();
+        let folder_name = crate::importer::tmdb::show_folder_name(&db, &id);
         let han_viet_title = crate::hanviet::for_title(
+            meta.original_title.as_deref(),
+            meta.original_language.as_deref(),
+        );
+        let romanized_title = crate::romanize::for_title(
             meta.original_title.as_deref(),
             meta.original_language.as_deref(),
         );
         Ok(Json(json!({
             "id": id,
             "title": meta.title,
+            "folder_name": folder_name,
             "original_title": meta.original_title,
             "original_language": meta.original_language,
             "han_viet_title": han_viet_title,
+            "romanized_title": romanized_title,
             "year": meta.year,
             "overview": meta.overview,
             "genres": meta.genres,
@@ -530,18 +588,39 @@ async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<
         ));
     };
     let permit = SUBTITLE_EXTRACTIONS.acquire().await.map_err(internal)?;
+    let captions = app.captions.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        crate::mediainfo::cache_srt(&video, index, &app.captions)
+        crate::mediainfo::cache_srt(&video, index, &captions)
     })
     .await
     .map_err(internal)?;
     match result {
-        Ok(file) => Ok(Json(json!({"image_subtitle": image_subtitle, "subtitle": {
-            "lang": lang,
-            "label": format!("{} (from video)", subtitles_fetch::label_for(lang)),
-            "url": format!("/tv/api/embedded-subtitle/{file}"),
-        }}))),
+        Ok(file) => {
+            let label = format!("{} (from video)", subtitles_fetch::label_for(lang));
+            let rel = format!("embedded/{file}");
+            let subtitles = tokio::task::block_in_place(|| -> ApiResult<Vec<Value>> {
+                if !id.starts_with("personal-") {
+                    let _ = app.database().execute(
+                        "INSERT INTO fetched_subtitles(movie_id, lang, label, file) VALUES(?1,?2,?3,?4)
+                         ON CONFLICT(movie_id, lang) DO UPDATE SET label=excluded.label, file=excluded.file
+                         WHERE file LIKE 'embedded/%'",
+                        params![&id, lang, &label, &rel],
+                    );
+                }
+                let files = movie_files(&app, &id)?;
+                Ok(build_subtitles_list(&app, &files, &id))
+            })?;
+            Ok(Json(json!({
+                "image_subtitle": image_subtitle,
+                "subtitle": {
+                    "lang": lang,
+                    "label": label,
+                    "url": format!("/tv/api/embedded-subtitle/{file}"),
+                },
+                "subtitles": subtitles,
+            })))
+        }
         Err(e) => {
             eprintln!("Prepare subtitle for {id}: {e}");
             Ok(Json(
@@ -636,12 +715,17 @@ async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Valu
             entry.movie.original_title.as_deref(),
             entry.movie.original_language.as_deref(),
         );
+        let romanized_title = crate::romanize::for_title(
+            entry.movie.original_title.as_deref(),
+            entry.movie.original_language.as_deref(),
+        );
         Ok(Json(json!({
             "id": entry.movie.id,
             "title": entry.movie.title,
             "original_title": entry.movie.original_title,
             "original_language": entry.movie.original_language,
             "han_viet_title": han_viet_title,
+            "romanized_title": romanized_title,
             "year": entry.movie.year,
             "runtime_minutes": entry.movie.runtime_minutes,
             "overview": entry.movie.overview,
@@ -823,16 +907,90 @@ fn tmdb_fetch_response(outcome: crate::importer::tmdb::TmdbFetchOutcome) -> Valu
     }
 }
 
-async fn fetch_tmdb_movie(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+#[derive(Default, Deserialize)]
+struct FetchTmdbBody {
+    #[serde(default)]
+    tmdb_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct TmdbSearchQuery {
+    kind: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    year: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct TmdbThumbQuery {
+    path: String,
+}
+
+async fn tmdb_search(
+    State(app): App,
+    Query(query): Query<TmdbSearchQuery>,
+) -> ApiResult<Json<Value>> {
     tokio::task::block_in_place(|| {
-        let outcome = crate::importer::tmdb::fetch_movie_now(&app, &id)?;
+        Ok(Json(crate::importer::tmdb::search_candidates(
+            &app,
+            &query.kind,
+            &query.q,
+            query.year,
+        )?))
+    })
+}
+
+async fn tmdb_thumb(
+    State(app): App,
+    Query(query): Query<TmdbThumbQuery>,
+    req: Request,
+) -> ApiResult<Response> {
+    if !crate::importer::tmdb::valid_image_path(&query.path) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let cache = crate::importer::tmdb::cache_file(
+        &app.artwork,
+        crate::importer::tmdb::ImageKind::Poster,
+        &query.path,
+    );
+    let tmdb_path = query.path;
+    static TMDB_THUMBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+    crate::personal::cached_jpeg(
+        cache,
+        &TMDB_THUMBS,
+        move |temp| {
+            crate::importer::tmdb::fetch_image(
+                &tmdb_path,
+                crate::importer::tmdb::ImageKind::Poster,
+                temp,
+            )
+        },
+        req,
+    )
+    .await
+}
+
+async fn fetch_tmdb_movie(
+    State(app): App,
+    Path(id): Path<String>,
+    body: Option<Json<FetchTmdbBody>>,
+) -> ApiResult<Json<Value>> {
+    let tmdb_id = body.and_then(|Json(b)| b.tmdb_id);
+    tokio::task::block_in_place(|| {
+        let outcome = crate::importer::tmdb::fetch_movie_now(&app, &id, tmdb_id)?;
         Ok(Json(tmdb_fetch_response(outcome)))
     })
 }
 
-async fn fetch_tmdb_show(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn fetch_tmdb_show(
+    State(app): App,
+    Path(id): Path<String>,
+    body: Option<Json<FetchTmdbBody>>,
+) -> ApiResult<Json<Value>> {
+    let tmdb_id = body.and_then(|Json(b)| b.tmdb_id);
     tokio::task::block_in_place(|| {
-        let outcome = crate::importer::tmdb::fetch_show_now(&app, &id)?;
+        let outcome = crate::importer::tmdb::fetch_show_now(&app, &id, tmdb_id)?;
         Ok(Json(tmdb_fetch_response(outcome)))
     })
 }
@@ -926,12 +1084,17 @@ async fn ask(State(app): App, Json(body): Json<AskBody>) -> ApiResult<Json<Value
                         entry.movie.original_title.as_deref(),
                         entry.movie.original_language.as_deref(),
                     );
+                    let romanized_title = crate::romanize::for_title(
+                        entry.movie.original_title.as_deref(),
+                        entry.movie.original_language.as_deref(),
+                    );
                     movies.push(json!({
                         "id": entry.movie.id,
                         "title": entry.movie.title,
                         "original_title": entry.movie.original_title,
                         "original_language": entry.movie.original_language,
                         "han_viet_title": han_viet_title,
+                        "romanized_title": romanized_title,
                         "year": entry.movie.year,
                         "overview": entry.movie.overview,
                         "poster": poster,

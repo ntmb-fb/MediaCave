@@ -420,7 +420,14 @@ impl Scan<'_> {
                 episode = Some(e);
             }
             let local_meta = metadata::metadata(video, doc.as_ref(), &id, None);
-            let tmdb_hit = if !self.series && !self.tmdb_key.is_empty() {
+            let tmdb_override = if !self.series {
+                tmdb::override_for(self.db, &id, "movie")
+            } else {
+                None
+            };
+            let tmdb_hit = if let Some(tid) = tmdb_override {
+                tmdb::lookup_movie_by_id(self.db, &self.tmdb_key, tid)
+            } else if !self.series && !self.tmdb_key.is_empty() {
                 let fallback_dir = dir
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -435,8 +442,13 @@ impl Scan<'_> {
             } else {
                 None
             };
+            let meta_doc = if tmdb_override.is_some() {
+                None
+            } else {
+                doc.as_ref()
+            };
             let mut details =
-                metadata::metadata(video, doc.as_ref(), &id, tmdb_hit.as_ref().map(|m| &m.info));
+                metadata::metadata(video, meta_doc, &id, tmdb_hit.as_ref().map(|m| &m.info));
             let published_subs = if let Some(existing) = tracks.clone() {
                 existing
             } else if !external.is_empty() {
@@ -531,14 +543,21 @@ impl Scan<'_> {
             .iter()
             .map(|f| dir.join(f))
             .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
-            let tmdb_show =
-                if !self.tmdb_key.is_empty() && (nfo.is_none() || poster_local.is_none()) {
-                    tmdb::lookup_show(self.db, &self.tmdb_key, show_name)
-                } else {
-                    None
-                };
+            let tmdb_override = tmdb::override_for(self.db, id, "tv");
+            let tmdb_show = if let Some(tid) = tmdb_override {
+                tmdb::lookup_show_by_id(self.db, &self.tmdb_key, tid)
+            } else if !self.tmdb_key.is_empty() && (nfo.is_none() || poster_local.is_none()) {
+                tmdb::lookup_show(self.db, &self.tmdb_key, show_name)
+            } else {
+                None
+            };
+            let show_doc = if tmdb_override.is_some() {
+                None
+            } else {
+                doc.as_ref()
+            };
             let mut info =
-                metadata::metadata(&dir, doc.as_ref(), id, tmdb_show.as_ref().map(|s| &s.info));
+                metadata::metadata(&dir, show_doc, id, tmdb_show.as_ref().map(|s| &s.info));
             if nfo.is_none() && tmdb_show.is_none() {
                 info["title"] = episode["show"].clone();
             }

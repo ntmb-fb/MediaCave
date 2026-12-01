@@ -12,6 +12,7 @@ mod mcp;
 mod media_command;
 mod mediainfo;
 mod personal;
+mod romanize;
 mod series;
 mod settings;
 mod subtitles_fetch;

@@ -232,46 +232,42 @@ fn pick_best<'a>(
     date_key: &str,
     name_key: &str,
 ) -> Option<&'a Value> {
-    let lower = title.to_ascii_lowercase();
-    results.iter().max_by_key(|item| {
-        let name = item[name_key]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let exact = i32::from(name == lower);
-        let item_year = item[date_key]
-            .as_str()
-            .and_then(|d| d.get(..4))
-            .and_then(|y| y.parse::<u16>().ok());
-        let year_match = i32::from(year.is_some() && item_year == year);
-        (exact, year_match)
-    })
+    let lower = title.trim().to_ascii_lowercase();
+    let orig_key = if name_key == "title" {
+        "original_title"
+    } else {
+        "original_name"
+    };
+    results
+        .iter()
+        .enumerate()
+        .max_by_key(|(idx, item)| {
+            let name = item[name_key]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let orig = item[orig_key]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            let exact = i32::from(name == lower || orig == lower);
+            let item_year = item[date_key]
+                .as_str()
+                .and_then(|d| d.get(..4))
+                .and_then(|y| y.parse::<u16>().ok());
+            let year_match = i32::from(year.is_some() && item_year == year);
+            let popularity = item["popularity"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map_or(0u64, |v| (v * 100.0).round() as u64);
+            (exact, year_match, popularity, std::cmp::Reverse(*idx))
+        })
+        .map(|(_, item)| item)
 }
 
-fn search_movie(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<TmdbMovie>> {
-    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
-    let mut results = if let Some(y) = year {
-        let data = get_json(
-            &format!("/search/movie?query={enc}&include_adult=false&year={y}"),
-            api_key,
-        )?;
-        data["results"].as_array().cloned().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if results.is_empty() {
-        let data = get_json(
-            &format!("/search/movie?query={enc}&include_adult=false"),
-            api_key,
-        )?;
-        results = data["results"].as_array().cloned().unwrap_or_default();
-    }
-    let Some(best) = pick_best(&results, query, year, "release_date", "title") else {
-        return Ok(None);
-    };
-    let Some(id) = best["id"].as_u64() else {
-        return Ok(None);
-    };
+fn fetch_movie_by_id(api_key: &str, id: u64) -> Result<TmdbMovie> {
     let detail = get_json(&format!("/movie/{id}?append_to_response=credits"), api_key)?;
     let mut info = json!({});
     if let Some(title) = detail["title"].as_str().filter(|s| !s.is_empty()) {
@@ -348,13 +344,76 @@ fn search_movie(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    Ok(Some(TmdbMovie {
+    Ok(TmdbMovie {
         tmdb_id: id,
         imdb_id,
         poster_path,
         backdrop_path,
         info,
-    }))
+    })
+}
+
+fn search_movie(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<TmdbMovie>> {
+    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
+    let mut results = if let Some(y) = year {
+        let data = get_json(
+            &format!("/search/movie?query={enc}&include_adult=false&year={y}"),
+            api_key,
+        )?;
+        data["results"].as_array().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if results.is_empty() {
+        let data = get_json(
+            &format!("/search/movie?query={enc}&include_adult=false"),
+            api_key,
+        )?;
+        results = data["results"].as_array().cloned().unwrap_or_default();
+    }
+    let Some(best) = pick_best(&results, query, year, "release_date", "title") else {
+        return Ok(None);
+    };
+    let Some(id) = best["id"].as_u64() else {
+        return Ok(None);
+    };
+    Ok(Some(fetch_movie_by_id(api_key, id)?))
+}
+
+pub(crate) fn override_for(db: &Connection, item_id: &str, kind: &str) -> Option<u64> {
+    db.query_row(
+        "SELECT tmdb_id FROM tmdb_overrides WHERE item_id=?1 AND kind=?2",
+        [item_id, kind],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|id| u64::try_from(id).ok())
+}
+
+pub fn lookup_movie_by_id(db: &Connection, api_key: &str, tmdb_id: u64) -> Option<TmdbMovie> {
+    let cache_key = format!("movie-id:{tmdb_id}");
+    if let Some(cached) = read_cache::<TmdbMovie>(db, &cache_key, "movie") {
+        return cached;
+    }
+    if api_key.is_empty() {
+        return None;
+    }
+    let result = match fetch_movie_by_id(api_key, tmdb_id) {
+        Ok(movie) => {
+            if let Ok(payload) = serde_json::to_string(&movie) {
+                write_cache(db, &cache_key, "movie", Some(movie.tmdb_id), Some(&payload));
+            }
+            Some(movie)
+        }
+        Err(error) => {
+            eprintln!("TMDB movie lookup by ID {tmdb_id} unavailable: {error}");
+            None
+        }
+    };
+    thread::sleep(Duration::from_millis(40));
+    result
 }
 
 pub fn lookup_movie(
@@ -399,56 +458,116 @@ pub fn lookup_movie(
     result
 }
 
-fn search_show(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<TmdbShow>> {
-    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
-    let data = get_json(
-        &format!("/search/tv?query={enc}&include_adult=false"),
-        api_key,
-    )?;
-    let results = data["results"].as_array().cloned().unwrap_or_default();
-    let Some(best) = pick_best(&results, query, year, "first_air_date", "name") else {
-        return Ok(None);
-    };
-    let Some(id) = best["id"].as_u64() else {
-        return Ok(None);
-    };
+fn parse_show_info(detail: &Value) -> (Value, Option<String>) {
     let mut info = json!({});
-    if let Some(name) = best["name"].as_str().filter(|s| !s.is_empty()) {
+    if let Some(name) = detail["name"].as_str().filter(|s| !s.is_empty()) {
         info["title"] = json!(name);
     }
-    if let Some(original_name) = best["original_name"]
+    if let Some(original_name) = detail["original_name"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         info["original_title"] = json!(original_name);
     }
-    if let Some(original_language) = best["original_language"]
+    if let Some(original_language) = detail["original_language"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         info["original_language"] = json!(original_language);
     }
-    if let Some(overview) = best["overview"].as_str().filter(|s| !s.is_empty()) {
+    if let Some(overview) = detail["overview"].as_str().filter(|s| !s.is_empty()) {
         info["overview"] = json!(overview);
     }
-    if let Some(y) = best["first_air_date"]
+    if let Some(y) = detail["first_air_date"]
         .as_str()
         .and_then(|d| d.get(..4))
         .and_then(|y| y.parse::<u16>().ok())
     {
         info["year"] = json!(y);
     }
-    let poster_path = best["poster_path"]
+    let genres: Vec<&str> = detail["genres"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !genres.is_empty() {
+        info["genres"] = json!(genres);
+    }
+    let poster_path = detail["poster_path"]
         .as_str()
         .filter(|p| valid_image_path(p))
         .map(str::to_owned);
+    (info, poster_path)
+}
+
+fn fetch_show_by_id(api_key: &str, id: u64) -> Result<TmdbShow> {
+    let detail = get_json(&format!("/tv/{id}"), api_key)?;
+    let (info, poster_path) = parse_show_info(&detail);
+    Ok(TmdbShow {
+        tmdb_id: id,
+        poster_path,
+        info,
+    })
+}
+
+fn search_show(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<TmdbShow>> {
+    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
+    let mut results = if let Some(y) = year {
+        let data = get_json(
+            &format!("/search/tv?query={enc}&include_adult=false&first_air_date_year={y}"),
+            api_key,
+        )?;
+        data["results"].as_array().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if results.is_empty() {
+        let data = get_json(
+            &format!("/search/tv?query={enc}&include_adult=false"),
+            api_key,
+        )?;
+        results = data["results"].as_array().cloned().unwrap_or_default();
+    }
+    let Some(best) = pick_best(&results, query, year, "first_air_date", "name") else {
+        return Ok(None);
+    };
+    let Some(id) = best["id"].as_u64() else {
+        return Ok(None);
+    };
+    let (info, poster_path) = parse_show_info(best);
     Ok(Some(TmdbShow {
         tmdb_id: id,
         poster_path,
         info,
     }))
+}
+
+pub fn lookup_show_by_id(db: &Connection, api_key: &str, tmdb_id: u64) -> Option<TmdbShow> {
+    let cache_key = format!("tv-id:{tmdb_id}");
+    if let Some(cached) = read_cache::<TmdbShow>(db, &cache_key, "tv") {
+        return cached;
+    }
+    if api_key.is_empty() {
+        return None;
+    }
+    let result = match fetch_show_by_id(api_key, tmdb_id) {
+        Ok(show) => {
+            if let Ok(payload) = serde_json::to_string(&show) {
+                write_cache(db, &cache_key, "tv", Some(show.tmdb_id), Some(&payload));
+            }
+            Some(show)
+        }
+        Err(error) => {
+            eprintln!("TMDB TV lookup by ID {tmdb_id} unavailable: {error}");
+            None
+        }
+    };
+    thread::sleep(Duration::from_millis(40));
+    result
 }
 
 pub fn lookup_show(db: &Connection, api_key: &str, show_title: &str) -> Option<TmdbShow> {
@@ -487,6 +606,194 @@ pub fn lookup_show(db: &Connection, api_key: &str, show_title: &str) -> Option<T
     result
 }
 
+fn parse_direct_tmdb_id(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = trimmed
+        .strip_prefix('#')
+        .or_else(|| trimmed.strip_prefix("tmdb:"))
+        .or_else(|| trimmed.strip_prefix("TMDB:"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    if !candidate.is_empty() && candidate.bytes().all(|b| b.is_ascii_digit()) {
+        return candidate.parse::<u64>().ok().filter(|&id| id > 0);
+    }
+    static TMDB_URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)themoviedb\.org/(?:movie|tv)/([0-9]+)\b").unwrap());
+    TMDB_URL
+        .captures(trimmed)
+        .and_then(|c| c[1].parse::<u64>().ok())
+        .filter(|&id| id > 0)
+}
+
+fn candidate_json(
+    tmdb_id: u64,
+    title: &str,
+    original_title: Option<&str>,
+    year: Option<u16>,
+    overview: Option<&str>,
+    poster_path: Option<&str>,
+) -> Value {
+    let poster = poster_path.filter(|p| valid_image_path(p)).map(|p| {
+        format!(
+            "/tv/api/tmdb-thumb?path={}",
+            utf8_percent_encode(p, NON_ALPHANUMERIC)
+        )
+    });
+    json!({
+        "tmdb_id": tmdb_id,
+        "title": title,
+        "original_title": original_title,
+        "year": year,
+        "overview": overview,
+        "poster": poster,
+    })
+}
+
+pub(crate) fn search_candidates(
+    app: &Pilot,
+    kind: &str,
+    raw_query: &str,
+    explicit_year: Option<u16>,
+) -> ApiResult<Value> {
+    if !matches!(kind, "movie" | "tv") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let tmdb_key = {
+        let db = app.database();
+        crate::connections::tmdb_config(&db).map_err(internal)?.0
+    };
+    if tmdb_key.is_empty() {
+        return Ok(json!({
+            "status": "no_key",
+            "message": "Add a TMDB API key in Settings to search TMDB.",
+            "results": [],
+        }));
+    }
+    if let Some(direct_id) = parse_direct_tmdb_id(raw_query) {
+        let item = if kind == "movie" {
+            fetch_movie_by_id(&tmdb_key, direct_id).map(|m| {
+                candidate_json(
+                    m.tmdb_id,
+                    m.info["title"].as_str().unwrap_or_default(),
+                    m.info["original_title"].as_str(),
+                    m.info["year"].as_u64().map(|y| y as u16),
+                    m.info["overview"].as_str(),
+                    m.poster_path.as_deref(),
+                )
+            })
+        } else {
+            fetch_show_by_id(&tmdb_key, direct_id).map(|s| {
+                candidate_json(
+                    s.tmdb_id,
+                    s.info["title"].as_str().unwrap_or_default(),
+                    s.info["original_title"].as_str(),
+                    s.info["year"].as_u64().map(|y| y as u16),
+                    s.info["overview"].as_str(),
+                    s.poster_path.as_deref(),
+                )
+            })
+        };
+        return match item {
+            Ok(c) => Ok(json!({ "status": "ok", "results": [c] })),
+            Err(_) => Ok(json!({
+                "status": "not_found",
+                "message": format!("No TMDB {kind} found for #{direct_id}."),
+                "results": [],
+            })),
+        };
+    }
+    let (query, year) = parse_query(raw_query, explicit_year, None);
+    if query.is_empty() {
+        return Ok(json!({
+            "status": "ok",
+            "results": [],
+        }));
+    }
+    let enc = utf8_percent_encode(&query, NON_ALPHANUMERIC).to_string();
+    let (endpoint, year_param, name_key, orig_key, date_key) = if kind == "movie" {
+        (
+            "/search/movie",
+            "year",
+            "title",
+            "original_title",
+            "release_date",
+        )
+    } else {
+        (
+            "/search/tv",
+            "first_air_date_year",
+            "name",
+            "original_name",
+            "first_air_date",
+        )
+    };
+    let fetched = (|| -> Result<Vec<Value>> {
+        let mut results = if let Some(y) = year {
+            let data = get_json(
+                &format!("{endpoint}?query={enc}&include_adult=false&{year_param}={y}"),
+                &tmdb_key,
+            )?;
+            data["results"].as_array().cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if results.is_empty() {
+            let data = get_json(
+                &format!("{endpoint}?query={enc}&include_adult=false"),
+                &tmdb_key,
+            )?;
+            results = data["results"].as_array().cloned().unwrap_or_default();
+        }
+        Ok(results)
+    })();
+    let raw_results = match fetched {
+        Ok(r) => r,
+        Err(err) => {
+            return Ok(json!({
+                "status": "error",
+                "message": format!("TMDB search failed: {err}"),
+                "results": [],
+            }));
+        }
+    };
+    let items: Vec<Value> = raw_results
+        .iter()
+        .filter_map(|item| {
+            let tmdb_id = item["id"].as_u64()?;
+            let title = item[name_key].as_str().filter(|s| !s.is_empty())?;
+            let orig = item[orig_key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(title));
+            let y = item[date_key]
+                .as_str()
+                .and_then(|d| d.get(..4))
+                .and_then(|s| s.parse::<u16>().ok());
+            let overview = item["overview"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            Some(candidate_json(
+                tmdb_id,
+                title,
+                orig,
+                y,
+                overview,
+                item["poster_path"].as_str(),
+            ))
+        })
+        .take(10)
+        .collect();
+    Ok(json!({
+        "status": if items.is_empty() { "not_found" } else { "ok" },
+        "message": if items.is_empty() { Some("No matching entries found on TMDB.") } else { None },
+        "results": items,
+    }))
+}
+
 pub(crate) enum TmdbFetchOutcome {
     NoApiKey,
     NotFound,
@@ -516,7 +823,32 @@ fn resolve_movie_nfo(film_root: Option<&Path>, video_rel: &Path) -> Option<Strin
     fallback.and_then(|p| super::metadata::nfo(&p))
 }
 
-pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutcome> {
+pub(crate) fn show_folder_name(db: &Connection, show_id: &str) -> Option<String> {
+    let rel: String = db
+        .query_row(
+            "SELECT e.path FROM episode_sources e
+             JOIN movies m ON m.id=e.id
+             WHERE json_extract(m.metadata,'$.series.show_id')=?1
+             LIMIT 1",
+            [show_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    Path::new(&rel)
+        .iter()
+        .next()
+        .and_then(|p| p.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn fetch_movie_now(
+    app: &Pilot,
+    id: &str,
+    explicit_tmdb_id: Option<u64>,
+) -> ApiResult<TmdbFetchOutcome> {
     if id.starts_with("personal-") {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -543,32 +875,46 @@ pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutco
         .as_str()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let video_path = Path::new(video_rel_str);
-    let nfo = resolve_movie_nfo(app.film.as_deref(), video_path);
+    let nfo = if explicit_tmdb_id.is_some() {
+        None
+    } else {
+        resolve_movie_nfo(app.film.as_deref(), video_path)
+    };
     let doc = nfo
         .as_deref()
         .and_then(|n| roxmltree::Document::parse(n).ok());
-    let local_meta = super::metadata::metadata(video_path, doc.as_ref(), id, None);
-    let fallback_dir = video_path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty());
-    let (query, year) = parse_query(
-        local_meta["title"].as_str().unwrap_or_default(),
-        local_meta["year"].as_u64().map(|y| y as u16),
-        fallback_dir,
-    );
-    if query.is_empty() {
-        return Ok(TmdbFetchOutcome::NotFound);
-    }
-    let cache_key = format!(
-        "movie:{}:{}",
-        query.to_ascii_lowercase(),
-        year.map_or_else(String::new, |y| y.to_string())
-    );
-    let hit = match search_movie(&tmdb_key, &query, year) {
-        Ok(movie) => movie,
-        Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+
+    let (cache_key, fallback_title, hit) = if let Some(tid) = explicit_tmdb_id {
+        let movie = match fetch_movie_by_id(&tmdb_key, tid) {
+            Ok(m) => Some(m),
+            Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+        };
+        (format!("movie-id:{tid}"), format!("#{tid}"), movie)
+    } else {
+        let local_meta = super::metadata::metadata(video_path, doc.as_ref(), id, None);
+        let fallback_dir = video_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty());
+        let (query, year) = parse_query(
+            local_meta["title"].as_str().unwrap_or_default(),
+            local_meta["year"].as_u64().map(|y| y as u16),
+            fallback_dir,
+        );
+        if query.is_empty() {
+            return Ok(TmdbFetchOutcome::NotFound);
+        }
+        let cache_key = format!(
+            "movie:{}:{}",
+            query.to_ascii_lowercase(),
+            year.map_or_else(String::new, |y| y.to_string())
+        );
+        let hit = match search_movie(&tmdb_key, &query, year) {
+            Ok(movie) => movie,
+            Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+        };
+        (cache_key, query, hit)
     };
 
     let mut db = app.database();
@@ -578,6 +924,20 @@ pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutco
     if let Some(ref m) = hit {
         if let Ok(payload) = serde_json::to_string(m) {
             write_cache(&tx, &cache_key, "movie", Some(m.tmdb_id), Some(&payload));
+            write_cache(
+                &tx,
+                &format!("movie-id:{}", m.tmdb_id),
+                "movie",
+                Some(m.tmdb_id),
+                Some(&payload),
+            );
+        }
+        if explicit_tmdb_id.is_some() {
+            tx.execute(
+                "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'movie', ?2)",
+                params![id, m.tmdb_id as i64],
+            )
+            .map_err(internal)?;
         }
         let details = super::metadata::metadata(video_path, doc.as_ref(), id, Some(&m.info));
         let cur_assets_raw: String = tx
@@ -589,6 +949,8 @@ pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutco
         cur_assets["tmdb_id"] = json!(m.tmdb_id);
         if let Some(imdb) = &m.imdb_id {
             cur_assets["imdb_id"] = json!(imdb);
+        } else if let Some(obj) = cur_assets.as_object_mut() {
+            obj.remove("imdb_id");
         }
         if cur_assets.get("poster").is_none_or(Value::is_null) {
             if let Some(p) = &m.poster_path {
@@ -618,7 +980,10 @@ pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutco
         let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(TmdbFetchOutcome::Saved {
             tmdb_id: m.tmdb_id,
-            title: details["title"].as_str().unwrap_or(&query).to_owned(),
+            title: details["title"]
+                .as_str()
+                .unwrap_or(&fallback_title)
+                .to_owned(),
         })
     } else {
         write_cache(&tx, &cache_key, "movie", None, None);
@@ -627,8 +992,12 @@ pub(crate) fn fetch_movie_now(app: &Pilot, id: &str) -> ApiResult<TmdbFetchOutco
     }
 }
 
-pub(crate) fn fetch_show_now(app: &Pilot, show_id: &str) -> ApiResult<TmdbFetchOutcome> {
-    let (tmdb_key, meta_json, poster_col) = {
+pub(crate) fn fetch_show_now(
+    app: &Pilot,
+    show_id: &str,
+    explicit_tmdb_id: Option<u64>,
+) -> ApiResult<TmdbFetchOutcome> {
+    let (tmdb_key, meta_json, poster_col, folder_name) = {
         let db = app.database();
         let (tmdb_key, _) = crate::connections::tmdb_config(&db).map_err(internal)?;
         let row: (String, Option<String>) = db
@@ -640,25 +1009,39 @@ pub(crate) fn fetch_show_now(app: &Pilot, show_id: &str) -> ApiResult<TmdbFetchO
             .optional()
             .map_err(internal)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        (tmdb_key, row.0, row.1)
+        let folder = show_folder_name(&db, show_id);
+        (tmdb_key, row.0, row.1, folder)
     };
     if tmdb_key.is_empty() {
         return Ok(TmdbFetchOutcome::NoApiKey);
     }
-    let mut meta: Value = serde_json::from_str(&meta_json).map_err(internal)?;
-    let raw_title = meta["title"].as_str().unwrap_or(show_id).to_owned();
-    let (query, year) = parse_query(&raw_title, None, None);
-    if query.is_empty() {
-        return Ok(TmdbFetchOutcome::NotFound);
-    }
-    let cache_key = format!(
-        "tv:{}:{}",
-        query.to_ascii_lowercase(),
-        year.map_or_else(String::new, |y| y.to_string())
-    );
-    let hit = match search_show(&tmdb_key, &query, year) {
-        Ok(show) => show,
-        Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+    let existing_meta: Value = serde_json::from_str(&meta_json).map_err(internal)?;
+    let (cache_key, fallback_title, hit) = if let Some(tid) = explicit_tmdb_id {
+        let show = match fetch_show_by_id(&tmdb_key, tid) {
+            Ok(s) => Some(s),
+            Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+        };
+        (format!("tv-id:{tid}"), format!("#{tid}"), show)
+    } else {
+        let raw_title = folder_name
+            .as_deref()
+            .or_else(|| existing_meta["title"].as_str())
+            .unwrap_or(show_id)
+            .to_owned();
+        let (query, year) = parse_query(&raw_title, None, None);
+        if query.is_empty() {
+            return Ok(TmdbFetchOutcome::NotFound);
+        }
+        let cache_key = format!(
+            "tv:{}:{}",
+            query.to_ascii_lowercase(),
+            year.map_or_else(String::new, |y| y.to_string())
+        );
+        let hit = match search_show(&tmdb_key, &query, year) {
+            Ok(show) => show,
+            Err(err) => return Ok(TmdbFetchOutcome::Error(err.to_string())),
+        };
+        (cache_key, query, hit)
     };
 
     let mut db = app.database();
@@ -668,7 +1051,26 @@ pub(crate) fn fetch_show_now(app: &Pilot, show_id: &str) -> ApiResult<TmdbFetchO
     if let Some(ref s) = hit {
         if let Ok(payload) = serde_json::to_string(s) {
             write_cache(&tx, &cache_key, "tv", Some(s.tmdb_id), Some(&payload));
+            write_cache(
+                &tx,
+                &format!("tv-id:{}", s.tmdb_id),
+                "tv",
+                Some(s.tmdb_id),
+                Some(&payload),
+            );
         }
+        if explicit_tmdb_id.is_some() {
+            tx.execute(
+                "INSERT OR REPLACE INTO tmdb_overrides(item_id, kind, tmdb_id) VALUES(?1, 'tv', ?2)",
+                params![show_id, s.tmdb_id as i64],
+            )
+            .map_err(internal)?;
+        }
+        let mut meta = if explicit_tmdb_id.is_some() {
+            json!({ "id": show_id, "title": fallback_title })
+        } else {
+            existing_meta
+        };
         if let Some(fields) = s.info.as_object() {
             for (k, v) in fields {
                 meta[k] = v.clone();
@@ -688,7 +1090,7 @@ pub(crate) fn fetch_show_now(app: &Pilot, show_id: &str) -> ApiResult<TmdbFetchO
         let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(TmdbFetchOutcome::Saved {
             tmdb_id: s.tmdb_id,
-            title: meta["title"].as_str().unwrap_or(&query).to_owned(),
+            title: meta["title"].as_str().unwrap_or(&fallback_title).to_owned(),
         })
     } else {
         write_cache(&tx, &cache_key, "tv", None, None);
@@ -750,5 +1152,35 @@ mod tests {
         assert!(!valid_image_path("abc123.jpg"));
         assert!(!valid_image_path("/../secret.jpg"));
         assert!(!valid_image_path("/bad path.jpg"));
+    }
+
+    #[test]
+    fn picks_most_relevant_tmdb_match_instead_of_last_tie() {
+        let results = vec![
+            json!({"id": 60699, "name": "Marco Polo", "first_air_date": "2014-12-12", "popularity": 45.2}),
+            json!({"id": 23456, "name": "Marco Polo", "first_air_date": "1982-05-16", "popularity": 3.1}),
+            json!({"id": 99999, "name": "The Adventures of the Young Marco Polo", "first_air_date": "2013-01-01", "popularity": 5.0}),
+        ];
+        let best = pick_best(&results, "Marco Polo", None, "first_air_date", "name").unwrap();
+        assert_eq!(best["id"], 60699);
+
+        let equal_pop = vec![
+            json!({"id": 1, "name": "Foo"}),
+            json!({"id": 2, "name": "Foo"}),
+        ];
+        let first = pick_best(&equal_pop, "Foo", None, "first_air_date", "name").unwrap();
+        assert_eq!(first["id"], 1);
+    }
+
+    #[test]
+    fn parses_direct_tmdb_ids_and_urls() {
+        assert_eq!(parse_direct_tmdb_id("60699"), Some(60699));
+        assert_eq!(parse_direct_tmdb_id("#603"), Some(603));
+        assert_eq!(parse_direct_tmdb_id("tmdb:60699"), Some(60699));
+        assert_eq!(
+            parse_direct_tmdb_id("https://www.themoviedb.org/tv/60699-marco-polo"),
+            Some(60699)
+        );
+        assert_eq!(parse_direct_tmdb_id("Marco Polo 2014"), None);
     }
 }

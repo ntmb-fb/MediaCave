@@ -302,84 +302,155 @@ where
     tv::serve_asset("image.jpg", &cache, req).await
 }
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn render_image_ffmpeg(path: &FsPath, w: u32, h: u32, temp: &FsPath) -> anyhow::Result<()> {
+    crate::media_command::run_low_priority(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+            .arg(path)
+            .args([
+                "-an",
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
+                "-q:v",
+                "3",
+                "-threads",
+                "1",
+            ])
+            .arg(temp),
+        crate::media_command::PREVIEW,
+    )
+}
+
 pub(crate) async fn preview(
     State(app): App,
     Path((id, size)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult<Response> {
     let (path, kind, stamp) = tokio::task::block_in_place(|| original(&app, &id))?;
-    let (w, h) = match size.as_str() {
-        "thumb.jpg" => (360, 240),
-        "view.jpg" if kind == "image" => (3840, 2160),
+    let (w, h, is_view) = match size.as_str() {
+        "thumb.jpg" => (360, 240, false),
+        "view.jpg" if kind == "image" => (3840, 2160, true),
         _ => return Err(StatusCode::NOT_FOUND),
     };
     let cache = app.preview_cache.join(format!("{id}-{stamp}-{w}.jpg"));
-    cached_jpeg_with(
-        cache,
-        async { Ok(acquire_preview_slot().await) },
-        move |temp| {
-            if kind == "clip" {
-                crate::media_command::run_low_priority(
-                    Command::new("ffmpeg")
-                        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
-                        .arg(&path)
-                        .args([
-                            "-an",
-                            "-frames:v",
-                            "1",
-                            "-vf",
-                            &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
-                            "-threads",
-                            "1",
-                        ])
-                        .arg(temp),
-                    crate::media_command::PREVIEW,
-                )?;
-            } else {
-                let ext = catalog::extension(&path);
-                let decoder = match ext.as_str() {
-                    "jpg" | "jpeg" => "jpeg",
-                    "heic" | "heif" => "heic",
-                    "png" => "png",
-                    "tif" | "tiff" => "tiff",
-                    _ => anyhow::bail!("Unsupported photo format"),
-                };
-                let mut cmd = Command::new("magick");
-                cmd.stdin(std::fs::File::open(&path)?).args([
-                    "-limit", "thread", "1", "-limit", "memory", "64MiB", "-limit", "map",
-                    "128MiB", "-limit", "disk", "256MiB", "-limit", "time", "55",
-                ]);
-                if decoder == "jpeg" {
-                    cmd.args(["-define", &format!("jpeg:size={}x{}", w * 2, h * 2)]);
-                }
-                crate::media_command::run_low_priority(
-                    cmd.args([
-                        &format!("{decoder}:-[0]"),
-                        "-auto-orient",
-                        "-thumbnail",
-                        &format!("{w}x{h}>"),
-                        "-background",
-                        "black",
-                        "-alpha",
-                        "remove",
-                        "-colorspace",
-                        "sRGB",
-                        "-strip",
-                        "-quality",
-                        "86",
+    let tmp_dir = app.preview_cache.clone();
+    static VIEW_PREVIEW: Semaphore = Semaphore::const_new(1);
+    let render = move |temp: &FsPath| -> anyhow::Result<()> {
+        if kind == "clip" {
+            crate::media_command::run_low_priority(
+                Command::new("ffmpeg")
+                    .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+                    .arg(&path)
+                    .args([
+                        "-an",
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
+                        "-threads",
+                        "1",
                     ])
                     .arg(temp),
-                    crate::media_command::PREVIEW,
-                )?;
+                crate::media_command::PREVIEW,
+            )?;
+        } else {
+            let ext = catalog::extension(&path);
+            let decoder = match ext.as_str() {
+                "jpg" | "jpeg" => "jpeg",
+                "heic" | "heif" => "heic",
+                "png" => "png",
+                "tif" | "tiff" => "tiff",
+                _ => anyhow::bail!("Unsupported photo format"),
             };
-            anyhow::ensure!(
-                temp.metadata()?.len() > 0,
-                "Could not render preview for {}",
-                path.display()
+            std::fs::create_dir_all(&tmp_dir)?;
+            let link_path = tmp_dir.join(format!("in-{}.{ext}", Uuid::new_v4()));
+            std::os::unix::fs::symlink(&path, &link_path)?;
+            let _link_guard = TempFileGuard(link_path.clone());
+            let mut cmd = Command::new("magick");
+            cmd.env("MAGICK_TEMPORARY_PATH", &tmp_dir).args([
+                "-limit", "thread", "1", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
+                "-limit", "disk", "1GiB", "-limit", "time", "55",
+            ]);
+            if decoder == "jpeg" {
+                cmd.args(["-define", &format!("jpeg:size={w}x{h}")]);
+            }
+            let magick_res = crate::media_command::run_low_priority(
+                cmd.args([
+                    &format!("{decoder}:{}[0]", link_path.display()),
+                    "-auto-orient",
+                    "-thumbnail",
+                    &format!("{w}x{h}>"),
+                    "-background",
+                    "black",
+                    "-alpha",
+                    "remove",
+                    "-colorspace",
+                    "sRGB",
+                    "-strip",
+                    "-quality",
+                    "86",
+                ])
+                .arg(temp),
+                crate::media_command::PREVIEW,
             );
-            Ok(())
-        },
-        req,
-    )
-    .await
+            let magick_ok = magick_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
+            if !magick_ok {
+                if let Err(err) = &magick_res {
+                    eprintln!("magick preview fallback for {}: {err}", path.display());
+                }
+                let _ = std::fs::remove_file(temp);
+                let ffmpeg_res = render_image_ffmpeg(&path, w, h, temp);
+                let ffmpeg_ok = ffmpeg_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
+                if !ffmpeg_ok {
+                    if let Err(err) = &ffmpeg_res {
+                        eprintln!("ffmpeg preview fallback for {}: {err}", path.display());
+                    }
+                    let _ = std::fs::remove_file(temp);
+                    if is_view
+                        && matches!(ext.as_str(), "jpg" | "jpeg")
+                        && path
+                            .metadata()
+                            .is_ok_and(|m| m.len() > 0 && m.len() <= 25 * 1024 * 1024)
+                    {
+                        std::fs::copy(&path, temp)?;
+                    } else {
+                        magick_res?;
+                    }
+                }
+            }
+        }
+        anyhow::ensure!(
+            temp.metadata()?.len() > 0,
+            "Could not render preview for {}",
+            path.display()
+        );
+        Ok(())
+    };
+    if is_view {
+        cached_jpeg_with(
+            cache,
+            async { VIEW_PREVIEW.acquire().await.map_err(internal) },
+            render,
+            req,
+        )
+        .await
+    } else {
+        cached_jpeg_with(
+            cache,
+            async { Ok(acquire_preview_slot().await) },
+            render,
+            req,
+        )
+        .await
+    }
 }

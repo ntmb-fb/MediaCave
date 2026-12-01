@@ -459,12 +459,16 @@ fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
     } else if path.starts_with("/msx/")
         || path == "/tv"
         || path == "/tv/"
+        || path == "/tv/sw.js"
+        || path == "/tv/manifest.webmanifest"
         || path.starts_with("/tv/api/")
     {
         Some("no-store")
     } else if status.is_success()
         && (path == "/tv/logo.png"
             || path == "/tv/logo-mark.png"
+            || path == "/tv/icon-192.png"
+            || path == "/tv/icon-512.png"
             || path.starts_with("/media/poster/")
             || path.starts_with("/media/backdrop/")
             || path.starts_with("/media/show-poster/")
@@ -1167,9 +1171,42 @@ pub(crate) fn asset_url(app: &Pilot, kind: &str, id: &str, path: &FsPath) -> Str
     )
 }
 
+fn merge_fetched_subtitles(
+    app: &Pilot,
+    fetched: Vec<(String, String, String)>,
+    files: &mut catalog::MovieFiles,
+) {
+    for (lang, label, rel) in fetched {
+        if !files.subtitles.contains_key(&lang)
+            && let Ok(resolved) = crate::importer::resolve(&app.captions, FsPath::new(&rel))
+        {
+            files.subtitles.insert(
+                lang,
+                catalog::Subtitle {
+                    label,
+                    file: resolved,
+                },
+            );
+        }
+    }
+}
+
+fn load_fetched_subtitles(db: &Connection, id: &str) -> ApiResult<Vec<(String, String, String)>> {
+    let mut stmt = db
+        .prepare("SELECT lang, label, file FROM fetched_subtitles WHERE movie_id=?1")
+        .map_err(internal)?;
+    stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(internal)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(internal)
+}
+
 pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFiles> {
     if let Some(files) = app.library.movies.get(id) {
-        return Ok(files.clone());
+        let mut files = files.clone();
+        let fetched = load_fetched_subtitles(&app.database(), id)?;
+        merge_fetched_subtitles(app, fetched, &mut files);
+        return Ok(files);
     }
 
     if id.starts_with("personal-") {
@@ -1184,14 +1221,7 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
             .optional()
             .map_err(internal)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        let mut stmt = db
-            .prepare("SELECT lang, label, file FROM fetched_subtitles WHERE movie_id=?1")
-            .map_err(internal)?;
-        let fetched = stmt
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(internal)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(internal)?;
+        let fetched = load_fetched_subtitles(&db, id)?;
         (assets, fetched)
     };
     let mut files: catalog::MovieFiles = serde_json::from_str(&assets).map_err(internal)?;
@@ -1229,20 +1259,56 @@ pub(crate) fn movie_files(app: &Pilot, id: &str) -> ApiResult<catalog::MovieFile
             false
         }
     });
-    for (lang, label, rel) in fetched {
-        if !files.subtitles.contains_key(&lang)
-            && let Ok(resolved) = crate::importer::resolve(&app.captions, FsPath::new(&rel))
-        {
-            files.subtitles.insert(
-                lang,
-                catalog::Subtitle {
-                    label,
-                    file: resolved,
-                },
-            );
+    merge_fetched_subtitles(app, fetched, &mut files);
+    Ok(files)
+}
+
+fn vtt_to_srt(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let flush = |cur: &mut Vec<&str>, out: &mut Vec<String>| {
+        if cur.is_empty() {
+            return;
+        }
+        let has_arrow = cur.iter().any(|l| l.contains("-->"));
+        if has_arrow {
+            let mut lines: Vec<String> = Vec::new();
+            let mut started = false;
+            for line in cur.iter() {
+                if !started {
+                    if let Some((a, b)) = line.split_once("-->") {
+                        started = true;
+                        let start = a.trim().replace('.', ",");
+                        let end_part = b.split_whitespace().next().unwrap_or("").replace('.', ",");
+                        let fix = |t: String| {
+                            if t.matches(':').count() == 1 {
+                                format!("00:{t}")
+                            } else {
+                                t
+                            }
+                        };
+                        lines.push(format!("{} --> {}", fix(start), fix(end_part)));
+                    }
+                } else {
+                    lines.push((*line).to_owned());
+                }
+            }
+            if lines.len() >= 2 {
+                out.push(format!("{}\n{}", out.len() + 1, lines.join("\n")));
+            }
+        }
+        cur.clear();
+    };
+    for line in normalized.lines() {
+        if line.trim().is_empty() {
+            flush(&mut current, &mut blocks);
+        } else {
+            current.push(line);
         }
     }
-    Ok(files)
+    flush(&mut current, &mut blocks);
+    blocks.join("\n\n") + "\n"
 }
 
 async fn movie_file(
@@ -1250,8 +1316,36 @@ async fn movie_file(
     Path(file): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    let (id, _) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
+    let (id, ext) = file.rsplit_once('.').ok_or(StatusCode::NOT_FOUND)?;
     let movie = tokio::task::block_in_place(|| movie_files(&app, id))?;
+    if ext.eq_ignore_ascii_case("srt") {
+        let track = ["da", "en", "vi"]
+            .iter()
+            .find_map(|lang| movie.subtitles.get(*lang))
+            .or_else(|| movie.subtitles.values().next())
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let size = tokio::fs::metadata(&track.file)
+            .await
+            .map_err(internal)?
+            .len();
+        if size > 2 * 1024 * 1024 {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let text = tokio::fs::read_to_string(&track.file)
+            .await
+            .map_err(internal)?;
+        let text = text.trim_start_matches('\u{feff}');
+        let srt = if catalog::extension(&track.file) == "vtt" {
+            vtt_to_srt(text)
+        } else {
+            text.to_owned()
+        };
+        return Ok((
+            [(header::CONTENT_TYPE, "application/x-subrip; charset=utf-8")],
+            srt,
+        )
+            .into_response());
+    }
     serve_asset(&file, &movie.video, req).await
 }
 

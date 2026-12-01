@@ -53,14 +53,10 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
          );
          INSERT OR IGNORE INTO grid_display VALUES('movies',8),('shows',8),('videos',8),('photos',8);
          CREATE TABLE IF NOT EXISTS tv_client_display (
-             client TEXT PRIMARY KEY CHECK(client IN ('web','lg','shield')),
+             client TEXT PRIMARY KEY CHECK(client IN ('web','lg','shield','mobile')),
              per_page INTEGER NOT NULL CHECK(per_page IN (8,10,12,15,20,24,30,36,48)),
-             scale_percent INTEGER NOT NULL CHECK(scale_percent BETWEEN 60 AND 160)
+             scale_percent INTEGER NOT NULL CHECK(scale_percent BETWEEN 25 AND 160)
          );
-         INSERT OR IGNORE INTO tv_client_display VALUES
-             ('web',24,100),
-             ('lg',15,100),
-             ('shield',24,100);
          CREATE TABLE IF NOT EXISTS performance_settings (
              id INTEGER PRIMARY KEY CHECK(id=1),
              scan_interval_minutes INTEGER NOT NULL DEFAULT 30 CHECK(scan_interval_minutes IN (5,15,30,60,180,360)),
@@ -69,6 +65,34 @@ pub(crate) fn init(db: &Connection) -> rusqlite::Result<()> {
              revision INTEGER NOT NULL DEFAULT 0
          );
          INSERT OR IGNORE INTO performance_settings(id) VALUES(1);",
+    )?;
+    let table_sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='tv_client_display'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if !table_sql.contains("'mobile'") || !table_sql.contains("BETWEEN 25 AND 160") {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE tv_client_display_new (
+                 client TEXT PRIMARY KEY CHECK(client IN ('web','lg','shield','mobile')),
+                 per_page INTEGER NOT NULL CHECK(per_page IN (8,10,12,15,20,24,30,36,48)),
+                 scale_percent INTEGER NOT NULL CHECK(scale_percent BETWEEN 25 AND 160)
+             );
+             INSERT INTO tv_client_display_new SELECT client, per_page, scale_percent FROM tv_client_display;
+             DROP TABLE tv_client_display;
+             ALTER TABLE tv_client_display_new RENAME TO tv_client_display;
+             COMMIT;",
+        )?;
+    }
+    db.execute_batch(
+        "INSERT OR IGNORE INTO tv_client_display VALUES
+             ('web',24,100),
+             ('lg',15,100),
+             ('shield',24,100),
+             ('mobile',20,100);",
     )?;
     crate::personal::set_preview_workers(performance(db)?.preview_workers);
     Ok(())
@@ -143,7 +167,7 @@ fn grid_display(db: &Connection) -> rusqlite::Result<Value> {
     Ok(Value::Object(result))
 }
 
-const TV_CLIENTS: [&str; 3] = ["web", "lg", "shield"];
+const TV_CLIENTS: [&str; 4] = ["web", "lg", "shield", "mobile"];
 
 pub(crate) fn tv_display(db: &Connection) -> rusqlite::Result<Value> {
     let mut stmt = db.prepare("SELECT client, per_page, scale_percent FROM tv_client_display")?;
@@ -172,6 +196,9 @@ fn save_tv_display(db: &mut Connection, args: Value) -> anyhow::Result<Value> {
     let mut updates = Vec::with_capacity(TV_CLIENTS.len());
     for client in TV_CLIENTS {
         let entry = &args[client];
+        if client == "mobile" && entry.is_null() {
+            continue;
+        }
         let Some(per_page) = entry["per_page"]
             .as_i64()
             .filter(|n| matches!(n, 8 | 10 | 12 | 15 | 20 | 24 | 30 | 36 | 48))
@@ -180,9 +207,9 @@ fn save_tv_display(db: &mut Connection, args: Value) -> anyhow::Result<Value> {
         };
         let Some(scale_percent) = entry["scale_percent"]
             .as_i64()
-            .filter(|n| (60..=160).contains(n))
+            .filter(|n| (25..=160).contains(n))
         else {
-            anyhow::bail!("Choose a UI scale between 60% and 160% for each device.");
+            anyhow::bail!("Choose a UI scale between 25% and 160% for each device.");
         };
         updates.push((client, per_page, scale_percent));
     }
@@ -587,25 +614,40 @@ mod tests {
     #[test]
     fn tv_display_and_mountinfo_persistence() {
         let mut db = Connection::open_in_memory().unwrap();
+        // Simulate an existing v1.0.6 database before migration
+        db.execute_batch(
+            "CREATE TABLE tv_client_display (
+                 client TEXT PRIMARY KEY CHECK(client IN ('web','lg','shield')),
+                 per_page INTEGER NOT NULL CHECK(per_page IN (8,10,12,15,20,24,30,36,48)),
+                 scale_percent INTEGER NOT NULL CHECK(scale_percent BETWEEN 60 AND 160)
+             );
+             INSERT INTO tv_client_display VALUES ('web',24,100),('lg',15,100),('shield',24,100);",
+        )
+        .unwrap();
         init(&db).unwrap();
         let initial = tv_display(&db).unwrap();
         assert_eq!(initial["web"]["per_page"], 24);
         assert_eq!(initial["lg"]["per_page"], 15);
         assert_eq!(initial["shield"]["per_page"], 24);
+        assert_eq!(initial["mobile"]["per_page"], 20);
         assert_eq!(initial["lg"]["scale_percent"], 100);
 
         let updated = save_tv_display(
             &mut db,
             json!({
-                "web": {"per_page": 30, "scale_percent": 90},
+                "web": {"per_page": 30, "scale_percent": 25},
                 "lg": {"per_page": 10, "scale_percent": 120},
                 "shield": {"per_page": 36, "scale_percent": 110},
+                "mobile": {"per_page": 12, "scale_percent": 80},
             }),
         )
         .unwrap();
+        assert_eq!(updated["web"]["scale_percent"], 25);
         assert_eq!(updated["lg"]["per_page"], 10);
         assert_eq!(updated["lg"]["scale_percent"], 120);
         assert_eq!(updated["shield"]["per_page"], 36);
+        assert_eq!(updated["mobile"]["per_page"], 12);
+        assert_eq!(updated["mobile"]["scale_percent"], 80);
 
         assert!(
             save_tv_display(

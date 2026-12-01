@@ -116,7 +116,13 @@ fn overview(
     let hv = crate::hanviet::for_title(
         movie.original_title.as_deref(),
         movie.original_language.as_deref(),
-    );
+    )
+    .or_else(|| {
+        crate::romanize::for_title(
+            movie.original_title.as_deref(),
+            movie.original_language.as_deref(),
+        )
+    });
     if orig.is_some() || hv.is_some() {
         let mut parts = Vec::new();
         if let Some(o) = orig {
@@ -389,14 +395,14 @@ pub(crate) async fn fetch_tmdb_movie(
     State(app): App,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<Json<Value>> {
-    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_movie_now(&app, &id)?)))
+    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_movie_now(&app, &id, None)?)))
 }
 
 pub(crate) async fn fetch_tmdb_show(
     State(app): App,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<Json<Value>> {
-    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_show_now(&app, &id)?)))
+    tokio::task::block_in_place(|| Ok(tmdb_msx_action(tmdb::fetch_show_now(&app, &id, None)?)))
 }
 
 pub(crate) async fn show_poster(

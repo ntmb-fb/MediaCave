@@ -1,24 +1,43 @@
 use flate2::read::DeflateDecoder;
 use std::{collections::HashMap, io::Read, sync::LazyLock};
 
-static DICT: LazyLock<HashMap<char, String>> = LazyLock::new(|| {
+struct Dict {
+    chars: HashMap<char, String>,
+    words: HashMap<String, String>,
+    max_word_len: usize,
+}
+
+static DICT: LazyLock<Dict> = LazyLock::new(|| {
     let mut decoder = DeflateDecoder::new(&include_bytes!("hanviet.deflate")[..]);
     let mut raw = String::new();
     decoder
         .read_to_string(&mut raw)
         .expect("Valid embedded hanviet dictionary");
-    let mut map = HashMap::with_capacity(22_000);
+    let mut chars = HashMap::with_capacity(20_000);
+    let mut words = HashMap::with_capacity(6_000);
+    let mut max_word_len = 0usize;
     for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("W\t") {
+            if let Some((word, reading)) = rest.split_once('\t') {
+                max_word_len = max_word_len.max(word.chars().count());
+                words.insert(word.to_owned(), reading.to_owned());
+            }
+            continue;
+        }
         let Some((hex, reading)) = line.split_once('\t') else {
             continue;
         };
         if let Ok(cp) = u32::from_str_radix(hex, 16)
             && let Some(ch) = char::from_u32(cp)
         {
-            map.insert(ch, reading.to_owned());
+            chars.insert(ch, reading.to_owned());
         }
     }
-    map
+    Dict {
+        chars,
+        words,
+        max_word_len,
+    }
 });
 
 pub(crate) fn is_chinese_language(lang: Option<&str>) -> bool {
@@ -39,19 +58,52 @@ fn title_case_syllable(syllable: &str) -> String {
     out
 }
 
+fn push_reading(out: &mut String, reading: &str) {
+    for syllable in reading.split_whitespace() {
+        if !out.is_empty() && !out.ends_with([' ', '(', '[']) {
+            out.push(' ');
+        }
+        out.push_str(&title_case_syllable(syllable));
+    }
+}
+
 pub(crate) fn to_han_viet(text: &str) -> Option<String> {
     let dict = &*DICT;
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut converted = false;
     let mut prev_ascii_alnum = false;
+    let mut i = 0;
 
-    for ch in text.chars() {
-        if let Some(reading) = dict.get(&ch) {
-            converted = true;
-            if !out.is_empty() && !out.ends_with([' ', '(', '[']) {
-                out.push(' ');
+    while i < chars.len() {
+        let mut matched_len = 0;
+        let max_len = dict.max_word_len.min(chars.len() - i);
+        if max_len >= 2 {
+            let mut slice = String::new();
+            for len in (2..=max_len).rev() {
+                slice.clear();
+                for &c in &chars[i..i + len] {
+                    slice.push(c);
+                }
+                if let Some(reading) = dict.words.get(&slice) {
+                    converted = true;
+                    push_reading(&mut out, reading);
+                    prev_ascii_alnum = false;
+                    matched_len = len;
+                    break;
+                }
             }
-            out.push_str(&title_case_syllable(reading));
+        }
+        if matched_len > 0 {
+            i += matched_len;
+            continue;
+        }
+
+        let ch = chars[i];
+        i += 1;
+        if let Some(reading) = dict.chars.get(&ch) {
+            converted = true;
+            push_reading(&mut out, reading);
             prev_ascii_alnum = false;
         } else if ch.is_whitespace() {
             if !out.is_empty() && !out.ends_with(' ') {
@@ -155,6 +207,36 @@ mod tests {
         assert_eq!(to_han_viet("趙子龍").as_deref(), Some("Triệu Tử Long"));
         assert_eq!(to_han_viet("诸葛亮").as_deref(), Some("Chư Cát Lượng"));
         assert_eq!(to_han_viet("刘备").as_deref(), Some("Lưu Bị"));
+        assert_eq!(to_han_viet("俠女").as_deref(), Some("Hiệp Nữ"));
+        assert_eq!(to_han_viet("侠女").as_deref(), Some("Hiệp Nữ"));
+        assert_eq!(
+            to_han_viet("神鵰俠侶").as_deref(),
+            Some("Thần Điêu Hiệp Lữ")
+        );
+        assert_eq!(to_han_viet("東邪西毒").as_deref(), Some("Đông Tà Tây Độc"));
+        assert_eq!(
+            to_han_viet("重慶森林").as_deref(),
+            Some("Trùng Khánh Sâm Lâm")
+        );
+        assert_eq!(
+            to_han_viet("長安三萬里").as_deref(),
+            Some("Trường An Tam Vạn Lý")
+        );
+        assert_eq!(
+            to_han_viet("长安三万里").as_deref(),
+            Some("Trường An Tam Vạn Lý")
+        );
+        assert_eq!(to_han_viet("美人魚").as_deref(), Some("Mỹ Nhân Ngư"));
+        assert_eq!(to_han_viet("白蛇傳").as_deref(), Some("Bạch Xà Truyện"));
+        assert_eq!(to_han_viet("傳奇").as_deref(), Some("Truyền Kỳ"));
+        assert_eq!(to_han_viet("音樂家").as_deref(), Some("Âm Nhạc Gia"));
+        assert_eq!(
+            to_han_viet("快樂家族").as_deref(),
+            Some("Khoái Lạc Gia Tộc")
+        );
+        assert_eq!(to_han_viet("銀行家").as_deref(), Some("Ngân Hàng Gia"));
+        assert_eq!(to_han_viet("紫禁城").as_deref(), Some("Tử Cấm Thành"));
+        assert_eq!(to_han_viet("生死戀").as_deref(), Some("Sinh Tử Luyến"));
     }
 
     #[test]

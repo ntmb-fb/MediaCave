@@ -25,7 +25,7 @@ The server writes resume data to `pilot.sqlite` and photo thumbnails to `pilot.t
 
 ### Synology Container Manager
 
-1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.6`.
+1. Download `ntmb/mediacave:latest` for Intel Linux. To pin this release, download `ntmb/mediacave:1.0.7`.
 2. Create a standalone container. Keep the image's default execution command.
 3. Map local TCP port `8090` to container port `8090`.
 4. Keep the default `MEDIACAVE_BASE_URL` of `http://192.168.8.26:8090`. For another NAS address, change it in **Environment**.
@@ -85,8 +85,12 @@ In the LG and Shield apps, **Play** prepares an embedded SRT subtitle in Danish,
 If there is no usable embedded SRT, MediaCave can use a saved subtitle or search a configured provider.
 On Shield, MediaCave opens VLC for matching image subtitles when it has no prepared SRT. It also opens VLC if the built-in player reports a playback error.
 
-In the movie list or search results, select a poster or title to start or resume playback. Select **Details** to open the title information.
+In Home shelves, the movie list, or search results, select a poster or title to start or resume playback. Select **Details** to open the title information.
 In the MediaCave player, select **Subtitles** or **Audio** to see the available tracks. The menu marks the active track. To turn subtitles off, select **Off**.
+If a movie or TV show has wrong TMDB metadata, open its details or show page and select **Change TMDB info** (or **Fetch TMDB info**) to search TMDB by title, year, or TMDB ID and save the correct match.
+On iPhone, iPad, and Android tablets, you can add `/tv` to your Home Screen as a web app (PWA). On iPhone and iPad, use **Play in nPlayer** to open videos directly in nPlayer.
+Display scaling in **Settings** supports LG TV, NVIDIA Shield, Web browser, and PWA / Phone & Tablet separately, down to 25%.
+Original titles are shown for all languages, with Hán-Việt readings for Chinese, Romaji for Japanese, and Revised Romanization for Korean.
 
 On the LG or Shield, select **Ask MediaCave**, then **Speak or type**.
 Select the microphone on the TV keyboard if it is available. Speak a movie title or type it.

@@ -51,6 +51,10 @@ class MockProviders(BaseHTTPRequestHandler):
                 results = [{"id": 603, "title": "Matrix", "release_date": "1999-03-31"}]
             elif "Crouching" in q:
                 results = [{"id": 146, "title": "Crouching Tiger, Hidden Dragon", "release_date": "2000-07-07"}]
+            elif "Spirited" in q:
+                results = [{"id": 129, "title": "Spirited Away", "release_date": "2001-07-20"}]
+            elif "Parasite" in q:
+                results = [{"id": 496243, "title": "Parasite", "release_date": "2019-05-30"}]
             elif "Inception" in q and MockProviders.allow_inception:
                 results = [{"id": 27205, "title": "Inception", "release_date": "2010-07-16"}]
             elif "Arrival" in q and MockProviders.allow_arrival:
@@ -95,6 +99,40 @@ class MockProviders(BaseHTTPRequestHandler):
                     "credits": {"crew": [{"job": "Director", "name": "Ang Lee"}], "cast": []},
                 }
             ).encode()
+        elif self.path.startswith("/tmdb/movie/129"):
+            data = json.dumps(
+                {
+                    "id": 129,
+                    "imdb_id": "tt0245429",
+                    "title": "Spirited Away",
+                    "original_title": "千と千尋の神隠し",
+                    "original_language": "ja",
+                    "overview": "A girl enters a spirit world.",
+                    "release_date": "2001-07-20",
+                    "runtime": 125,
+                    "genres": [{"name": "Animation"}],
+                    "poster_path": "/spiritedPoster.jpg",
+                    "backdrop_path": None,
+                    "credits": {"crew": [{"job": "Director", "name": "Hayao Miyazaki"}], "cast": []},
+                }
+            ).encode()
+        elif self.path.startswith("/tmdb/movie/496243"):
+            data = json.dumps(
+                {
+                    "id": 496243,
+                    "imdb_id": "tt6751668",
+                    "title": "Parasite",
+                    "original_title": "기생충",
+                    "original_language": "ko",
+                    "overview": "Two families collide.",
+                    "release_date": "2019-05-30",
+                    "runtime": 132,
+                    "genres": [{"name": "Thriller"}],
+                    "poster_path": "/parasitePoster.jpg",
+                    "backdrop_path": None,
+                    "credits": {"crew": [{"job": "Director", "name": "Bong Joon-ho"}], "cast": []},
+                }
+            ).encode()
         elif self.path.startswith("/tmdb/movie/27205"):
             data = json.dumps(
                 {
@@ -135,11 +173,44 @@ class MockProviders(BaseHTTPRequestHandler):
                         "overview": "Survivors of a plane crash.",
                         "first_air_date": "2004-09-22",
                         "poster_path": "/lostPoster.jpg",
+                        "popularity": 60.0,
                     }
+                ]
+            elif "Marco Polo" in q:
+                results = [
+                    {
+                        "id": 60699,
+                        "name": "Marco Polo",
+                        "overview": "Netflix epic set in Kublai Khan's court.",
+                        "first_air_date": "2014-12-12",
+                        "poster_path": "/marcoNetflix.jpg",
+                        "popularity": 55.0,
+                    },
+                    {
+                        "id": 99999,
+                        "name": "The Adventures of the Young Marco Polo",
+                        "overview": "Animated adventures.",
+                        "first_air_date": "2013-01-01",
+                        "poster_path": "/marcoCartoon.jpg",
+                        "popularity": 4.0,
+                    },
                 ]
             else:
                 results = []
             data = json.dumps({"results": results}).encode()
+        elif self.path.startswith("/tmdb/tv/60699"):
+            data = json.dumps(
+                {
+                    "id": 60699,
+                    "name": "Marco Polo",
+                    "original_name": "Marco Polo",
+                    "original_language": "en",
+                    "overview": "Netflix epic set in Kublai Khan's court.",
+                    "first_air_date": "2014-12-12",
+                    "genres": [{"name": "Drama"}, {"name": "Action & Adventure"}],
+                    "poster_path": "/marcoNetflix.jpg",
+                }
+            ).encode()
         elif self.path.startswith("/tmdbi/"):
             data = jpeg
         elif self.path.startswith("/os/subtitles"):
@@ -212,6 +283,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "film/Wuxia").mkdir(parents=True)
     (root / "film/Unmatched").mkdir(parents=True)
     (root / "film/Retry").mkdir(parents=True)
+    (root / "film/Embedded").mkdir(parents=True)
     (root / "serie/Lost/Season 01").mkdir(parents=True)
     (root / "photo/Trip").mkdir(parents=True)
     (root / "home").mkdir(parents=True)
@@ -219,6 +291,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(media / "baseline.mp4", root / "film/Wuxia/Crouching Tiger Hidden Dragon (2000).mp4")
     shutil.copy(media / "baseline.mp4", root / "film/Unmatched/Inception (2010).mp4")
     shutil.copy(media / "baseline.mp4", root / "film/Retry/Arrival (2016).mp4")
+    shutil.copy(media / "two-tracks.mkv", root / "film/Embedded/Embedded Demo (2020).mkv")
     shutil.copy(media / "baseline.mp4", root / "serie/Lost/Season 01/Lost - S01E01.mp4")
     shutil.copy(next((media / "Album").glob("*.jpg")), root / "photo/Trip/View.jpg")
     shutil.copy(media / "baseline.mp4", root / "home/Clip.mp4")
@@ -272,7 +345,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 sh = get_json(base + "/tv/api/shows")["items"]
                 if (
                     any(m["title"] == "The Matrix" for m in boot["recent"])
-                    and len(mv) >= 4
+                    and len(mv) >= 5
                     and len(sh) >= 1
                 ):
                     break
@@ -303,18 +376,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b"media-info" in html and b"Probing file" in html
         assert b"save_tv_display" in settings_html and b"s-focused" in settings_html
         tv_disp0 = post_json(base + "/settings/api/get_tv_display", {})
-        assert tv_disp0["lg"]["per_page"] == 15 and tv_disp0["shield"]["per_page"] == 24 and tv_disp0["web"]["per_page"] == 24
+        assert tv_disp0["lg"]["per_page"] == 15 and tv_disp0["shield"]["per_page"] == 24 and tv_disp0["web"]["per_page"] == 24 and tv_disp0["mobile"]["per_page"] == 20
         tv_disp1 = post_json(
             base + "/settings/api/save_tv_display",
             {
                 "lg": {"per_page": 10, "scale_percent": 120},
                 "shield": {"per_page": 36, "scale_percent": 90},
-                "web": {"per_page": 30, "scale_percent": 100},
+                "web": {"per_page": 30, "scale_percent": 25},
+                "mobile": {"per_page": 12, "scale_percent": 80},
             },
         )
         assert tv_disp1["lg"]["per_page"] == 10 and tv_disp1["shield"]["per_page"] == 36
+        assert tv_disp1["web"]["scale_percent"] == 25 and tv_disp1["mobile"] == {"per_page": 12, "scale_percent": 80}
         assert call(base + "/tv/logo.png")[2].startswith(b"\x89PNG")
         assert call(base + "/tv/logo-mark.png")[2].startswith(b"\x89PNG")
+        assert call(base + "/tv/icon-192.png")[2].startswith(b"\x89PNG")
+        assert call(base + "/tv/icon-512.png")[2].startswith(b"\x89PNG")
+        manifest = get_json(base + "/tv/manifest.webmanifest")
+        assert manifest["start_url"] == "/tv" and manifest["display"] == "standalone"
+        assert b"serviceWorker" in html and b"manifest.webmanifest" in html
+        assert b"nplayer-" in html
+        assert call(base + "/tv/sw.js")[0] == 200
 
         lg0 = post_json(base + "/settings/api/get_lg_devmode", {})
         assert lg0["enabled"] is False and lg0["has_token"] is False
@@ -382,7 +464,41 @@ with tempfile.TemporaryDirectory() as tmp:
         assert tmdb_show_res["status"] == "saved" and tmdb_show_res["tmdb_id"] == 4607
         lost_detail = get_json(f"{base}/tv/api/shows/{lost['id']}")
         assert lost_detail["overview"] == "Survivors of a plane crash."
+        assert lost_detail["folder_name"] == "Lost"
         assert lost_detail["poster"] and call(lost_detail["poster"])[2] == jpeg
+
+        # Manual TMDB search + explicit override by TMDB ID (TV show & movie)
+        tv_search = get_json(base + "/tv/api/tmdb-search?kind=tv&q=Marco+Polo")
+        assert tv_search["status"] == "ok" and len(tv_search["results"]) == 2
+        assert tv_search["results"][0]["tmdb_id"] == 60699
+        assert call(base + tv_search["results"][0]["poster"])[2] == jpeg
+        direct_search = get_json(base + "/tv/api/tmdb-search?kind=tv&q=60699")
+        assert direct_search["status"] == "ok" and direct_search["results"][0]["title"] == "Marco Polo"
+        override_show = post_json(f"{base}/tv/api/shows/{lost['id']}/fetch-tmdb", {"tmdb_id": 60699})
+        assert override_show["status"] == "saved" and override_show["tmdb_id"] == 60699
+        overridden_show_detail = get_json(f"{base}/tv/api/shows/{lost['id']}")
+        assert overridden_show_detail["title"] == "Marco Polo"
+        assert overridden_show_detail["overview"] == "Netflix epic set in Kublai Khan's court."
+        # Restore Lost auto-match for remaining assertions
+        post_json(f"{base}/tv/api/shows/{lost['id']}/fetch-tmdb", {})
+
+        movie_search = get_json(base + "/tv/api/tmdb-search?kind=movie&q=Inception")
+        assert movie_search["status"] == "ok" and movie_search["results"][0]["tmdb_id"] == 27205
+        override_movie = post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {"tmdb_id": 603})
+        assert override_movie["status"] == "saved" and override_movie["tmdb_id"] == 603
+        assert get_json(f"{base}/tv/api/details/{inception['id']}")["title"] == "The Matrix"
+        # Also verify Japanese Romaji and Korean romanization on TMDB movie details + MSX
+        post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {"tmdb_id": 129})
+        ja_det = get_json(f"{base}/tv/api/details/{inception['id']}")
+        assert ja_det["romanized_title"] == "Sen to Chihiro no Kamikakushi"
+        assert ja_det["han_viet_title"] is None
+        assert "Sen to Chihiro no Kamikakushi" in json.dumps(get_json(f"{base}/msx/details/{inception['id']}"), ensure_ascii=False)
+        post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {"tmdb_id": 496243})
+        ko_det = get_json(f"{base}/tv/api/details/{inception['id']}")
+        assert ko_det["romanized_title"] == "Gisaengchung"
+        assert ko_det["han_viet_title"] is None
+        post_json(f"{base}/tv/api/fetch-tmdb/{inception['id']}", {"tmdb_id": 27205})
+        assert get_json(f"{base}/tv/api/details/{inception['id']}")["title"] == "Inception"
 
         # Details load must NOT hit subtitle providers
         detail = get_json(f"{base}/tv/api/details/{matrix['id']}")
@@ -426,12 +542,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert {a["codec"] for a in two["audio"]} == {"ac3", "dts"}
         assert len(two["subtitles"]) >= 1 and two["subtitles"][0]["language"] == "eng"
         prepare = base + "/tv/api/prepare-subtitle/two-tracks"
-        prepared = post_json(prepare, {})["subtitle"]
+        prep_resp = post_json(prepare, {})
+        prepared = prep_resp["subtitle"]
         assert prepared["lang"] == "en"
         _, headers, text = call(base + prepared["url"])
         assert {k.lower(): v for k, v in headers.items()}["content-type"].startswith("text/vtt")
         assert text.startswith(b"WEBVTT") and b"-->" in text
         assert post_json(prepare, {})["subtitle"] == prepared
+        # Prepared embedded subtitle on a film without sidecars is registered on the detail page
+        embedded = next(m for m in movies if m["title"] == "Embedded Demo")
+        assert get_json(f"{base}/tv/api/details/{embedded['id']}")["subtitles"] == []
+        emb_prep = post_json(f"{base}/tv/api/prepare-subtitle/{embedded['id']}", {})
+        assert emb_prep["subtitle"]["lang"] == "en"
+        assert any(s["lang"] == "en" and "from video" in s["label"] for s in emb_prep["subtitles"])
+        emb_details = get_json(f"{base}/tv/api/details/{embedded['id']}")
+        assert any(s["lang"] == "en" and "from video" in s["label"] for s in emb_details["subtitles"])
+        assert call(f"{base}/media/subtitle/{embedded['id']}/en.vtt")[2].startswith(b"WEBVTT")
         assert post_json(f"{base}/tv/api/prepare-subtitle/{matrix['id']}", {})["subtitle"] is None
         try:
             call(base + "/tv/api/media-info/no-such-movie")
@@ -447,8 +573,15 @@ with tempfile.TemporaryDirectory() as tmp:
         ask = post_json(base + "/tv/api/ask", {"question": "Matrix", "history": []})
         assert any(m["id"] == matrix["id"] for m in ask["movies"])
 
-        # Personal sections
+        # Personal sections + photo preview thumb/view + nPlayer same-dir SRT
         assert get_json(base + "/tv/api/photos")["items"]
+        photo_root = get_json(base + "/tv/api/folders/photo")["items"]
+        trip_folder = next(x for x in photo_root if x["kind"] == "folder" and x["title"] == "Trip")
+        trip_img = next(x for x in get_json(f"{base}/tv/api/folders/{trip_folder['id']}")["items"] if x["kind"] == "image")
+        assert call(trip_img["thumb"])[2].startswith(b"\xff\xd8\xff")
+        assert call(trip_img["view"])[2].startswith(b"\xff\xd8\xff")
+        srt_for_nplayer = call(f"{base}/media/movie/{embedded['id']}.srt")[2]
+        assert b"-->" in srt_for_nplayer and not srt_for_nplayer.startswith(b"WEBVTT")
         assert get_json(base + "/tv/api/home-videos")["items"]
         clip = get_json(base + "/tv/api/folders/home")["items"][0]
         assert clip["kind"] == "clip" and clip["video_url"].endswith(".mp4")
@@ -508,7 +641,8 @@ with tempfile.TemporaryDirectory() as tmp:
         boot_after = get_json(base + "/tv/api/bootstrap")
         assert boot_after["client_display"]["lg"] == {"per_page": 10, "scale_percent": 120}
         assert boot_after["client_display"]["shield"] == {"per_page": 36, "scale_percent": 90}
-        assert boot_after["client_display"]["web"] == {"per_page": 30, "scale_percent": 100}
+        assert boot_after["client_display"]["web"] == {"per_page": 30, "scale_percent": 25}
+        assert boot_after["client_display"]["mobile"] == {"per_page": 12, "scale_percent": 80}
 
         # Disconnecting TMDB makes per-movie TMDB fetch report no_key
         post_json(

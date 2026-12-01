@@ -366,6 +366,11 @@ pub fn open_pilot(
              payload TEXT,
              fetched_at INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS tmdb_overrides (
+             item_id TEXT PRIMARY KEY,
+             kind TEXT NOT NULL,
+             tmdb_id INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS fetched_subtitles (
              movie_id TEXT NOT NULL,
              lang TEXT NOT NULL,
