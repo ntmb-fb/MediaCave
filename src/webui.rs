@@ -684,6 +684,16 @@ async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Valu
         } else {
             None
         };
+        let cached_media_info: Option<Value> = db
+            .query_row(
+                "SELECT info FROM media_probe WHERE movie_id=?1",
+                [&id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
         drop(db);
 
         let poster_url = files
@@ -745,6 +755,7 @@ async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Valu
             "file_size_bytes": file_size_bytes,
             "tmdb_id": files.tmdb_id,
             "subtitles": subtitles,
+            "media_info": cached_media_info,
         })))
     })
 }

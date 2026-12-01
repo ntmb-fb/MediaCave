@@ -76,6 +76,13 @@ pub(crate) fn summarize(raw: &Value) -> Value {
         match s["codec_type"].as_str() {
             Some("video") if video.is_null() && !flag(s, "attached_pic") => {
                 let transfer = s["color_transfer"].as_str().unwrap_or_default();
+                let dolby_vision = s["side_data_list"].as_array().is_some_and(|list| {
+                    list.iter().any(|sd| {
+                        sd["side_data_type"]
+                            .as_str()
+                            .is_some_and(|t| t.to_ascii_lowercase().contains("dovi"))
+                    })
+                });
                 video = json!({
                     "codec": s["codec_name"],
                     "profile": s["profile"],
@@ -84,7 +91,8 @@ pub(crate) fn summarize(raw: &Value) -> Value {
                     "fps": s["avg_frame_rate"].as_str().and_then(fps),
                     "pix_fmt": s["pix_fmt"],
                     "bit_depth": bit_depth(s),
-                    "hdr": matches!(transfer, "smpte2084" | "arib-std-b67"),
+                    "hdr": matches!(transfer, "smpte2084" | "arib-std-b67") || dolby_vision,
+                    "dolby_vision": dolby_vision,
                 });
             }
             Some("audio") => audio.push(json!({

@@ -373,6 +373,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Next →".encode() in html and b"moviePage" in html
         assert b'<div role="button" class="' in html and b'<button class="card' not in html
         assert b"movieMic" in html
+        assert b"tile-details" not in html and b"movie-tile" not in html
         assert b"media-info" in html and b"Probing file" in html
         assert b"save_tv_display" in settings_html and b"s-focused" in settings_html
         tv_disp0 = post_json(base + "/settings/api/get_tv_display", {})
@@ -533,10 +534,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert call(episode_result["subtitles"][0]["url"])[2].startswith(b"WEBVTT")
 
         # Media info runs ffprobe on demand, is cached, and rejects unknown titles
+        assert get_json(f"{base}/tv/api/details/{matrix['id']}")["media_info"] is None
         mi = get_json(f"{base}/tv/api/media-info/{matrix['id']}")
         assert mi["video"]["width"] > 0 and mi["video"]["height"] > 0
         assert isinstance(mi["audio"], list) and isinstance(mi["subtitles"], list)
         assert get_json(f"{base}/tv/api/media-info/{matrix['id']}") == mi
+        assert get_json(f"{base}/tv/api/details/{matrix['id']}")["media_info"] == mi
         two = get_json(f"{base}/tv/api/media-info/two-tracks")
         assert two["video"]["height"] == 360 and two["video"]["width"] == 640
         assert {a["codec"] for a in two["audio"]} == {"ac3", "dts"}
@@ -557,6 +560,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(s["lang"] == "en" and "from video" in s["label"] for s in emb_prep["subtitles"])
         emb_details = get_json(f"{base}/tv/api/details/{embedded['id']}")
         assert any(s["lang"] == "en" and "from video" in s["label"] for s in emb_details["subtitles"])
+        assert emb_details["media_info"] is not None
+        assert {a["codec"] for a in emb_details["media_info"]["audio"]} == {"ac3", "dts"}
         assert call(f"{base}/media/subtitle/{embedded['id']}/en.vtt")[2].startswith(b"WEBVTT")
         assert post_json(f"{base}/tv/api/prepare-subtitle/{matrix['id']}", {})["subtitle"] is None
         try:
