@@ -537,6 +537,7 @@ mod tests {
             director: Some("Dir {X}".into()),
             genres: vec!["Drama {1}".into()],
             cast: vec!["Actor {A}".into()],
+            cast_photos: Default::default(),
         };
         let page = overview(
             &movie,

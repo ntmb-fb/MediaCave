@@ -18,6 +18,8 @@ use std::{
 pub(crate) enum ImageKind {
     Poster,
     Backdrop,
+    /// A small cast portrait.
+    Profile,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -116,6 +118,7 @@ pub(crate) fn cache_file(artwork: &Path, kind: ImageKind, tmdb_path: &str) -> Pa
     let prefix = match kind {
         ImageKind::Poster => "poster",
         ImageKind::Backdrop => "backdrop",
+        ImageKind::Profile => "profile",
     };
     artwork.join(format!("tmdb-{prefix}-{}.jpg", &digest(tmdb_path)[..24]))
 }
@@ -321,16 +324,25 @@ fn fetch_movie_by_id(api_key: &str, id: u64) -> Result<TmdbMovie> {
     if !directors.is_empty() {
         info["director"] = json!(directors.join(", "));
     }
-    let cast: Vec<&str> = detail["credits"]["cast"]
+    let people: Vec<(&str, Option<&str>)> = detail["credits"]["cast"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| c["name"].as_str())
-        .filter(|s| !s.is_empty())
-        .take(8)
+        .filter_map(|c| {
+            let name = c["name"].as_str().filter(|s| !s.is_empty())?;
+            let photo = c["profile_path"].as_str().filter(|p| valid_image_path(p));
+            Some((name, photo))
+        })
+        .take(10)
         .collect();
-    if !cast.is_empty() {
+    if !people.is_empty() {
+        let cast: Vec<&str> = people.iter().map(|(name, _)| *name).collect();
+        let photos: serde_json::Map<String, Value> = people
+            .iter()
+            .filter_map(|(name, photo)| Some(((*name).to_owned(), json!((*photo)?))))
+            .collect();
         info["cast"] = json!(cast);
+        info["cast_photos"] = Value::Object(photos);
     }
     let poster_path = detail["poster_path"]
         .as_str()
@@ -380,6 +392,12 @@ fn search_movie(api_key: &str, query: &str, year: Option<u16>) -> Result<Option<
     Ok(Some(fetch_movie_by_id(api_key, id)?))
 }
 
+/// Returns true for a cached movie from before MediaCave stored cast portraits.
+/// The importer then fetches the movie again, one time.
+fn lacks_cast_photos(movie: Option<&TmdbMovie>) -> bool {
+    movie.is_some_and(|m| m.info.get("cast").is_some() && m.info.get("cast_photos").is_none())
+}
+
 pub(crate) fn override_for(db: &Connection, item_id: &str, kind: &str) -> Option<u64> {
     db.query_row(
         "SELECT tmdb_id FROM tmdb_overrides WHERE item_id=?1 AND kind=?2",
@@ -394,8 +412,11 @@ pub(crate) fn override_for(db: &Connection, item_id: &str, kind: &str) -> Option
 
 pub fn lookup_movie_by_id(db: &Connection, api_key: &str, tmdb_id: u64) -> Option<TmdbMovie> {
     let cache_key = format!("movie-id:{tmdb_id}");
-    if let Some(cached) = read_cache::<TmdbMovie>(db, &cache_key, "movie") {
-        return cached;
+    let cached = read_cache::<TmdbMovie>(db, &cache_key, "movie");
+    if let Some(hit) = &cached
+        && (api_key.is_empty() || !lacks_cast_photos(hit.as_ref()))
+    {
+        return hit.clone();
     }
     if api_key.is_empty() {
         return None;
@@ -409,7 +430,7 @@ pub fn lookup_movie_by_id(db: &Connection, api_key: &str, tmdb_id: u64) -> Optio
         }
         Err(error) => {
             eprintln!("TMDB movie lookup by ID {tmdb_id} unavailable: {error}");
-            None
+            cached.flatten()
         }
     };
     thread::sleep(Duration::from_millis(40));
@@ -435,8 +456,11 @@ pub fn lookup_movie(
         query.to_ascii_lowercase(),
         year.map_or_else(String::new, |y| y.to_string())
     );
-    if let Some(cached) = read_cache::<TmdbMovie>(db, &cache_key, "movie") {
-        return cached;
+    let cached = read_cache::<TmdbMovie>(db, &cache_key, "movie");
+    if let Some(hit) = &cached
+        && !lacks_cast_photos(hit.as_ref())
+    {
+        return hit.clone();
     }
     let result = match search_movie(api_key, &query, year) {
         Ok(movie) => {
@@ -451,7 +475,7 @@ pub fn lookup_movie(
         }
         Err(error) => {
             eprintln!("TMDB movie lookup unavailable for {query}: {error}");
-            None
+            cached.flatten()
         }
     };
     thread::sleep(Duration::from_millis(40));
@@ -1118,6 +1142,7 @@ pub(crate) fn fetch_image(tmdb_path: &str, kind: ImageKind, dest: &Path) -> Resu
     let size = match kind {
         ImageKind::Poster => "w500",
         ImageKind::Backdrop => "w1280",
+        ImageKind::Profile => "w185",
     };
     let url = format!("{}/{size}{tmdb_path}", image_base());
     let mut response = AGENT.get(&url).call()?;

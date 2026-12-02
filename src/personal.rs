@@ -14,8 +14,9 @@ use std::{
     process::Command,
     sync::{
         LazyLock, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
@@ -121,8 +122,9 @@ fn folder_preview_ids(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt_media =
-        db.prepare_cached("SELECT id FROM personal WHERE parent=?1 AND kind IN ('image','clip') LIMIT ?2")?;
+    let mut stmt_media = db.prepare_cached(
+        "SELECT id FROM personal WHERE parent=?1 AND kind IN ('image','clip') LIMIT ?2",
+    )?;
     let mut stmt_dirs =
         db.prepare_cached("SELECT id FROM personal WHERE parent=?1 AND kind='folder' LIMIT 8")?;
 
@@ -439,14 +441,261 @@ fn render_image_ffmpeg(path: &FsPath, w: u32, h: u32, temp: &FsPath) -> anyhow::
     )
 }
 
+/// Unix time of the last preview request from a viewer. The warmer waits
+/// while viewers browse, so their thumbnails come first.
+static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
+const THUMB_W: u32 = 360;
+const THUMB_H: u32 = 240;
+const BROWSE_PAUSE_SECS: u64 = 20;
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn thumb_cache(cache_dir: &FsPath, id: &str, stamp: &str) -> PathBuf {
+    cache_dir.join(format!("{id}-{stamp}-{THUMB_W}.jpg"))
+}
+
+struct WarmItem {
+    id: String,
+    source: String,
+    path: String,
+    kind: String,
+    stamp: String,
+}
+
+/// Starts a background thread that makes missing photo and clip thumbnails
+/// ahead of time. It uses the preview worker limit, runs at low priority, and
+/// pauses while a viewer requests previews. Folder collage images come first.
+pub(crate) fn start_warmer(db: &FsPath, cache_dir: &FsPath, roots: BTreeMap<String, PathBuf>) {
+    if roots.is_empty() {
+        return;
+    }
+    let (db, cache_dir) = (db.to_owned(), cache_dir.to_owned());
+    let spawned = std::thread::Builder::new()
+        .name("thumb-warmer".into())
+        .spawn(move || {
+            let roots: BTreeMap<String, PathBuf> = roots
+                .into_iter()
+                .filter_map(|(k, v)| v.canonicalize().ok().map(|v| (k, v)))
+                .collect();
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().build() else {
+                eprintln!("Thumbnail warmer: no runtime");
+                return;
+            };
+            let mut failed = std::collections::HashSet::new();
+            std::thread::sleep(Duration::from_secs(90));
+            loop {
+                if let Err(err) = warm_pass(&rt, &db, &cache_dir, &roots, &mut failed) {
+                    eprintln!("Thumbnail warmer: {err:#}");
+                }
+                std::thread::sleep(Duration::from_secs(30 * 60));
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("Thumbnail warmer did not start: {err}");
+    }
+}
+
+fn warm_batch(db: &FsPath, sql: &str, after: &str) -> anyhow::Result<Vec<WarmItem>> {
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([after], |r| {
+        Ok(WarmItem {
+            id: r.get(0)?,
+            source: r.get(1)?,
+            path: r.get(2)?,
+            kind: r.get(3)?,
+            stamp: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+// First the images that folder collages show, then everything else.
+// Each batch opens a short read so the database can checkpoint between batches.
+const COLLAGE: &str = "SELECT id,source,path,kind,stamp FROM (
+        SELECT id,source,path,kind,stamp,
+           row_number() OVER (PARTITION BY parent ORDER BY title COLLATE NOCASE, id) AS n
+        FROM personal WHERE kind IN ('image','clip'))
+     WHERE n <= 4 AND id > ?1 ORDER BY id LIMIT 200";
+const ALL: &str = "SELECT id,source,path,kind,stamp FROM personal
+     WHERE kind IN ('image','clip') AND id > ?1 ORDER BY id LIMIT 200";
+
+fn warm_pass(
+    rt: &tokio::runtime::Runtime,
+    db: &FsPath,
+    cache_dir: &FsPath,
+    roots: &BTreeMap<String, PathBuf>,
+    failed: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(cache_dir)?;
+    for sql in [COLLAGE, ALL] {
+        let mut after = String::new();
+        loop {
+            let batch = warm_batch(db, sql, &after)?;
+            let Some(last) = batch.last() else { break };
+            after = last.id.clone();
+            for item in batch {
+                warm_one(rt, &item, cache_dir, roots, failed);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn warm_one(
+    rt: &tokio::runtime::Runtime,
+    item: &WarmItem,
+    cache_dir: &FsPath,
+    roots: &BTreeMap<String, PathBuf>,
+    failed: &mut std::collections::HashSet<String>,
+) {
+    let target = thumb_cache(cache_dir, &item.id, &item.stamp);
+    let key = format!("{}-{}", item.id, item.stamp);
+    if target.is_file() || failed.contains(&key) {
+        return;
+    }
+    let Some(root) = roots.get(&item.source) else {
+        return;
+    };
+    let path = root.join(&item.path);
+    // Skip paths that leave the media root, the same rule as `original`.
+    if !path.canonicalize().is_ok_and(|p| p == path) {
+        return;
+    }
+    // Wait until viewers have not asked for a preview for a short time.
+    while now_secs().saturating_sub(LAST_REQUEST.load(Ordering::Relaxed)) < BROWSE_PAUSE_SECS {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let _slot = rt.block_on(acquire_preview_slot());
+    if target.is_file() {
+        return;
+    }
+    let temp = cache_dir.join(format!("{}.jpg", Uuid::new_v4()));
+    let result = render_preview(&path, &item.kind, THUMB_W, THUMB_H, false, cache_dir, &temp)
+        .and_then(|()| Ok(std::fs::rename(&temp, &target)?));
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&temp);
+        eprintln!("Thumbnail warmer skipped {}: {err:#}", item.path);
+        failed.insert(key);
+    }
+}
+
+/// Renders a JPEG preview of a photo or clip at most `w` x `h` pixels into `temp`.
+fn render_preview(
+    path: &FsPath,
+    kind: &str,
+    w: u32,
+    h: u32,
+    is_view: bool,
+    tmp_dir: &FsPath,
+    temp: &FsPath,
+) -> anyhow::Result<()> {
+    if kind == "clip" {
+        crate::media_command::run_low_priority(
+            Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+                .arg(path)
+                .args([
+                    "-an",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
+                    "-threads",
+                    "1",
+                ])
+                .arg(temp),
+            crate::media_command::PREVIEW,
+        )?;
+    } else {
+        let ext = catalog::extension(path);
+        let decoder = match ext.as_str() {
+            "jpg" | "jpeg" => "jpeg",
+            "heic" | "heif" => "heic",
+            "png" => "png",
+            "tif" | "tiff" => "tiff",
+            _ => anyhow::bail!("Unsupported photo format"),
+        };
+        std::fs::create_dir_all(tmp_dir)?;
+        let link_path = tmp_dir.join(format!("in-{}.{ext}", Uuid::new_v4()));
+        std::os::unix::fs::symlink(path, &link_path)?;
+        let _link_guard = TempFileGuard(link_path.clone());
+        let mut cmd = Command::new("magick");
+        cmd.env("MAGICK_TEMPORARY_PATH", tmp_dir).args([
+            "-limit", "thread", "1", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
+            "-limit", "disk", "1GiB", "-limit", "time", "55",
+        ]);
+        if decoder == "jpeg" {
+            cmd.args(["-define", &format!("jpeg:size={w}x{h}")]);
+        }
+        let magick_res = crate::media_command::run_low_priority(
+            cmd.args([
+                &format!("{decoder}:{}[0]", link_path.display()),
+                "-auto-orient",
+                "-thumbnail",
+                &format!("{w}x{h}>"),
+                "-background",
+                "black",
+                "-alpha",
+                "remove",
+                "-colorspace",
+                "sRGB",
+                "-strip",
+                "-quality",
+                "86",
+            ])
+            .arg(temp),
+            crate::media_command::PREVIEW,
+        );
+        let magick_ok = magick_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
+        if !magick_ok {
+            if let Err(err) = &magick_res {
+                eprintln!("magick preview fallback for {}: {err}", path.display());
+            }
+            let _ = std::fs::remove_file(temp);
+            let ffmpeg_res = render_image_ffmpeg(path, w, h, temp);
+            let ffmpeg_ok = ffmpeg_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
+            if !ffmpeg_ok {
+                if let Err(err) = &ffmpeg_res {
+                    eprintln!("ffmpeg preview fallback for {}: {err}", path.display());
+                }
+                let _ = std::fs::remove_file(temp);
+                if is_view
+                    && matches!(ext.as_str(), "jpg" | "jpeg")
+                    && path
+                        .metadata()
+                        .is_ok_and(|m| m.len() > 0 && m.len() <= 25 * 1024 * 1024)
+                {
+                    std::fs::copy(path, temp)?;
+                } else {
+                    magick_res?;
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        temp.metadata()?.len() > 0,
+        "Could not render preview for {}",
+        path.display()
+    );
+    Ok(())
+}
+
 pub(crate) async fn preview(
     State(app): App,
     Path((id, size)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult<Response> {
+    LAST_REQUEST.store(now_secs(), Ordering::Relaxed);
     let (path, kind, stamp) = tokio::task::block_in_place(|| original(&app, &id))?;
     let (w, h, is_view) = match size.as_str() {
-        "thumb.jpg" => (360, 240, false),
+        "thumb.jpg" => (THUMB_W, THUMB_H, false),
         "view.jpg" if kind == "image" => (3840, 2160, true),
         _ => return Err(StatusCode::NOT_FOUND),
     };
@@ -454,95 +703,7 @@ pub(crate) async fn preview(
     let tmp_dir = app.preview_cache.clone();
     static VIEW_PREVIEW: Semaphore = Semaphore::const_new(1);
     let render = move |temp: &FsPath| -> anyhow::Result<()> {
-        if kind == "clip" {
-            crate::media_command::run_low_priority(
-                Command::new("ffmpeg")
-                    .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
-                    .arg(&path)
-                    .args([
-                        "-an",
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        &format!("scale={w}:{h}:force_original_aspect_ratio=decrease"),
-                        "-threads",
-                        "1",
-                    ])
-                    .arg(temp),
-                crate::media_command::PREVIEW,
-            )?;
-        } else {
-            let ext = catalog::extension(&path);
-            let decoder = match ext.as_str() {
-                "jpg" | "jpeg" => "jpeg",
-                "heic" | "heif" => "heic",
-                "png" => "png",
-                "tif" | "tiff" => "tiff",
-                _ => anyhow::bail!("Unsupported photo format"),
-            };
-            std::fs::create_dir_all(&tmp_dir)?;
-            let link_path = tmp_dir.join(format!("in-{}.{ext}", Uuid::new_v4()));
-            std::os::unix::fs::symlink(&path, &link_path)?;
-            let _link_guard = TempFileGuard(link_path.clone());
-            let mut cmd = Command::new("magick");
-            cmd.env("MAGICK_TEMPORARY_PATH", &tmp_dir).args([
-                "-limit", "thread", "1", "-limit", "memory", "256MiB", "-limit", "map", "512MiB",
-                "-limit", "disk", "1GiB", "-limit", "time", "55",
-            ]);
-            if decoder == "jpeg" {
-                cmd.args(["-define", &format!("jpeg:size={w}x{h}")]);
-            }
-            let magick_res = crate::media_command::run_low_priority(
-                cmd.args([
-                    &format!("{decoder}:{}[0]", link_path.display()),
-                    "-auto-orient",
-                    "-thumbnail",
-                    &format!("{w}x{h}>"),
-                    "-background",
-                    "black",
-                    "-alpha",
-                    "remove",
-                    "-colorspace",
-                    "sRGB",
-                    "-strip",
-                    "-quality",
-                    "86",
-                ])
-                .arg(temp),
-                crate::media_command::PREVIEW,
-            );
-            let magick_ok = magick_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
-            if !magick_ok {
-                if let Err(err) = &magick_res {
-                    eprintln!("magick preview fallback for {}: {err}", path.display());
-                }
-                let _ = std::fs::remove_file(temp);
-                let ffmpeg_res = render_image_ffmpeg(&path, w, h, temp);
-                let ffmpeg_ok = ffmpeg_res.is_ok() && temp.metadata().is_ok_and(|m| m.len() > 0);
-                if !ffmpeg_ok {
-                    if let Err(err) = &ffmpeg_res {
-                        eprintln!("ffmpeg preview fallback for {}: {err}", path.display());
-                    }
-                    let _ = std::fs::remove_file(temp);
-                    if is_view
-                        && matches!(ext.as_str(), "jpg" | "jpeg")
-                        && path
-                            .metadata()
-                            .is_ok_and(|m| m.len() > 0 && m.len() <= 25 * 1024 * 1024)
-                    {
-                        std::fs::copy(&path, temp)?;
-                    } else {
-                        magick_res?;
-                    }
-                }
-            }
-        }
-        anyhow::ensure!(
-            temp.metadata()?.len() > 0,
-            "Could not render preview for {}",
-            path.display()
-        );
-        Ok(())
+        render_preview(&path, &kind, w, h, is_view, &tmp_dir, temp)
     };
     if is_view {
         cached_jpeg_with(
@@ -567,6 +728,53 @@ pub(crate) async fn preview(
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn warmer_lists_collage_images_first_then_all() {
+        let dir = tempfile_dir();
+        let db = dir.join("w.sqlite");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE personal(id TEXT PRIMARY KEY,source TEXT,parent TEXT,path TEXT,title TEXT,kind TEXT,stamp TEXT);",
+        )
+        .unwrap();
+        for n in 0..6 {
+            conn.execute(
+                "INSERT INTO personal VALUES(?1,'photo','a',?2,?2,'image','s')",
+                params![format!("a{n}"), format!("p{n}.jpg")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO personal VALUES('b0','photo','b','b.mov','b','clip','s')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO personal VALUES('f','photo','a','sub','sub','folder','s')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let collage: Vec<_> = warm_batch(&db, COLLAGE, "")
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(collage, ["a0", "a1", "a2", "a3", "b0"]);
+        let all = warm_batch(&db, ALL, "a4").unwrap();
+        assert_eq!(
+            all.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["a5", "b0"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mediacave-warm-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn folder_previews_spread_across_subfolders_and_fill_nested() {

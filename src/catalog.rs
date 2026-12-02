@@ -60,6 +60,52 @@ pub struct Movie {
     pub genres: Vec<String>,
     #[serde(default)]
     pub cast: Vec<String>,
+    /// TMDB profile image path for each cast name, such as `/abc.jpg`.
+    /// The TV details API sends it. MCP answers leave it out to stay small.
+    #[serde(default, skip_serializing)]
+    pub cast_photos: BTreeMap<String, String>,
+}
+
+impl Movie {
+    /// Returns true if one cast name contains all words of `name`.
+    /// The match ignores case and accents, so "penelope cruz" finds "Penélope Cruz".
+    pub fn has_actor(&self, name: &str) -> bool {
+        let words: Vec<String> = fold(name).split_whitespace().map(str::to_owned).collect();
+        !words.is_empty()
+            && self.cast.iter().any(|actor| {
+                let actor = fold(actor);
+                words.iter().all(|word| actor.contains(word.as_str()))
+            })
+    }
+}
+
+/// Lowercases `text` and removes the accents from Latin letters.
+pub fn fold(text: &str) -> String {
+    const TABLE: &[(char, &str)] = &[
+        ('a', "àáâãäåāăąạảấầẩẫậắằẳẵặ"),
+        ('c', "çćč"),
+        ('d', "ďđ"),
+        ('e', "èéêëēęěẹẻẽếềểễệ"),
+        ('i', "ìíîïīįỉị"),
+        ('l', "ł"),
+        ('n', "ñńň"),
+        ('o', "òóôõöøōőơọỏốồổỗộớờởỡợ"),
+        ('r', "ř"),
+        ('s', "śšş"),
+        ('t', "ť"),
+        ('u', "ùúûüūůűưụủứừửữự"),
+        ('y', "ýÿỳỵỷỹ"),
+        ('z', "źżž"),
+    ];
+    text.to_lowercase()
+        .chars()
+        .map(|c| {
+            TABLE
+                .iter()
+                .find(|(_, accented)| accented.contains(c))
+                .map_or(c, |(base, _)| *base)
+        })
+        .collect()
 }
 
 #[derive(Clone, Default, Deserialize)]

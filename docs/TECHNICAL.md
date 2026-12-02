@@ -49,6 +49,18 @@ Posters and backdrops use `Cache-Control: private, no-cache`.
 The client checks again on each load and gets `304 Not Modified` when nothing changed.
 A changed poster then shows at once.
 
+### Cast portraits
+
+MediaCave keeps the first 10 cast names from TMDB and the TMDB path of each portrait.
+It stores the paths in the `cast_photos` field of the movie metadata.
+A cached TMDB result from an older version has no `cast_photos` field. The next scan fetches that movie again, one time.
+
+The Details page loads each portrait from `/media/cast/{file}`.
+MediaCave downloads the TMDB `w185` size (about 10 KB) on the first request and keeps it with the other artwork.
+Portraits use `Cache-Control: private, max-age=86400`.
+The page loads at most two portraits at a time, so the buttons react at once.
+If a cast member has no portrait, the page shows the initials.
+
 ### TV shows
 
 Use one folder per show, for example `Chuck/Season 01/Chuck - S01E01.m4v`.

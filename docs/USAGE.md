@@ -11,6 +11,11 @@ To install MediaCave, see [INSTALL.md](INSTALL.md).
 - **Mark watched** and **Mark unwatched** set the household status and clear the saved position.
 - **Media info** shows the file, container, size, resolution, codecs, audio tracks and subtitle tracks.
 - The Details page shows small badges for the video, audio and subtitle formats, such as `4K`, `HDR`, `Atmos` or `DA`.
+- The Details page shows the cast as a row of small portraits with names.
+  Select a portrait to see all movies with that actor.
+
+To find movies with an actor, type the name in the **Movies** search field, for example `Tom Hanks`.
+The search ignores case and accents, so `penelope cruz` finds Penélope Cruz.
 
 To sort movies, select **Sort movies**. You can sort by title, release year or date added.
 In Media Station X, press the menu button on a poster page to find **Sort movies**.
@@ -85,7 +90,8 @@ Type or speak the question on the phone and select **Search**. The answer shows 
 Select **Ask again** on a result page to continue the conversation.
 
 Without an AI provider, MediaCave searches the catalog on your NAS.
-This local search understands titles, genres, "unwatched" and lengths such as "under 1h30min" or "under two hours".
+This local search understands titles, actors, genres, "unwatched" and lengths such as "under 1h30min" or "under two hours".
+For example: "Movies with Tom Hanks under two hours."
 If the AI provider fails, MediaCave uses local search and shows the error from the provider.
 For open questions, set up a provider:
 

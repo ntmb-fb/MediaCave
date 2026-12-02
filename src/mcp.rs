@@ -99,6 +99,7 @@ pub(crate) fn list_tools() -> Value {
         "properties": {
             "query": { "type": "string", "description": "Words to match in titles, summaries, genres, cast, or director." },
             "genre": { "type": "string", "description": "Exact catalog genre, ignoring case." },
+            "actor": { "type": "string", "description": "Actor or actress name, or part of it, ignoring case and accents. Matches the cast list only." },
             "max_runtime_minutes": { "type": "integer", "minimum": 1 },
             "unwatched_only": { "type": "boolean" },
             "limit": { "type": "integer", "minimum": 1, "maximum": 30 }
@@ -137,6 +138,7 @@ pub(crate) fn list_tools() -> Value {
 struct Filters {
     query: Option<String>,
     genre: Option<String>,
+    actor: Option<String>,
     max_runtime_minutes: Option<u32>,
     unwatched_only: Option<bool>,
     limit: Option<usize>,
@@ -188,6 +190,10 @@ pub(crate) fn call_tool(
                     .any(|value| value.to_lowercase() == *genre)
             })
             || filters
+                .actor
+                .as_deref()
+                .is_some_and(|actor| !actor.trim().is_empty() && !movie.has_actor(actor))
+            || filters
                 .max_runtime_minutes
                 .is_some_and(|max| !movie.runtime_minutes.is_some_and(|runtime| runtime <= max))
         {
@@ -200,9 +206,11 @@ pub(crate) fn call_tool(
             movie.director.as_deref().unwrap_or_default(),
             movie.genres.join(" "),
             movie.cast.join(" ")
-        )
-        .to_lowercase();
-        query.split_whitespace().all(|word| text.contains(word))
+        );
+        let text = catalog::fold(&text);
+        catalog::fold(&query)
+            .split_whitespace()
+            .all(|word| text.contains(word))
     });
     if recommend {
         entries.sort_by_key(|entry| {
@@ -238,5 +246,44 @@ mod tests {
                 assert_eq!(result["movies"].as_array().unwrap().len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn actor_filter_matches_cast_names_without_accents() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE movies(id TEXT PRIMARY KEY, metadata TEXT NOT NULL);
+             CREATE TABLE playback(profile TEXT, movie TEXT, position REAL, duration REAL, watched INTEGER);",
+        )
+        .unwrap();
+        for movie in [
+            json!({"id":"volver","title":"Volver","cast":["Penélope Cruz","Carmen Maura"],
+                   "cast_photos":{"Penélope Cruz":"/pc.jpg"}}),
+            json!({"id":"big","title":"Big","cast":["Tom Hanks"],"overview":"Cruz control"}),
+        ] {
+            db.execute(
+                "INSERT INTO movies VALUES(?1,?2)",
+                [movie["id"].as_str().unwrap(), &movie.to_string()],
+            )
+            .unwrap();
+        }
+        let ids = |args: Value| -> Vec<String> {
+            call_tool(&db, "household", "search_movies", args).unwrap()["movies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(json!({"actor": "penelope cruz"})), ["volver"]);
+        assert_eq!(ids(json!({"actor": "Cruz"})), ["volver"]);
+        assert_eq!(ids(json!({"actor": "hanks"})), ["big"]);
+        assert!(ids(json!({"actor": "Meryl"})).is_empty());
+        // The free-text query also ignores accents.
+        assert_eq!(ids(json!({"query": "penelope"})), ["volver"]);
+        // MCP answers leave out the portrait paths.
+        let result =
+            call_tool(&db, "household", "search_movies", json!({"actor": "cruz"})).unwrap();
+        assert!(result["movies"][0].get("cast_photos").is_none());
     }
 }

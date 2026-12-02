@@ -24,7 +24,7 @@ static PREVIEW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(personal-[0-9a-f]{32})-([0-9]+-[-]?[0-9]+)-(360|3840)\.jpg$").unwrap()
 });
 static ART: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^tmdb-(?:poster|backdrop)-[0-9a-f]{24}\.jpg$").unwrap());
+    LazyLock::new(|| Regex::new(r"^tmdb-(?:poster|backdrop|profile)-[0-9a-f]{24}\.jpg$").unwrap());
 
 fn visit(dir: &Path, mut f: impl FnMut(fs::DirEntry, &str) -> Result<()>) -> Result<()> {
     match dir.symlink_metadata() {
@@ -103,15 +103,17 @@ fn collect(path: &Path, thumbs: &HashSet<PathBuf>) -> Result<()> {
              UNION ALL
              SELECT 'backdrop', assets->>'tmdb_backdrop' FROM film_assets WHERE assets->>'tmdb_backdrop' IS NOT NULL
              UNION ALL
-             SELECT 'poster', substr(poster, 6) FROM shows WHERE poster LIKE 'tmdb:%'",
+             SELECT 'poster', substr(poster, 6) FROM shows WHERE poster LIKE 'tmdb:%'
+             UNION ALL
+             SELECT 'profile', j.value FROM movies m, json_each(m.metadata, '$.cast_photos') j",
         )?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .flatten()
     {
-        let prefix = if kind == "poster" {
-            crate::importer::tmdb::ImageKind::Poster
-        } else {
-            crate::importer::tmdb::ImageKind::Backdrop
+        let prefix = match kind.as_str() {
+            "poster" => crate::importer::tmdb::ImageKind::Poster,
+            "profile" => crate::importer::tmdb::ImageKind::Profile,
+            _ => crate::importer::tmdb::ImageKind::Backdrop,
         };
         if let Some(name) = crate::importer::tmdb::cache_file(Path::new(""), prefix, &tmdb_path)
             .file_name()

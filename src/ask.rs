@@ -353,6 +353,11 @@ const FILLER: &[&str] = &[
     "what",
     "good",
     "one",
+    "starring",
+    "featuring",
+    "actor",
+    "actress",
+    "stars",
 ];
 
 /// Parses a duration such as `90 min`, `1h30min`, `1:30`, `1.5 hours`,
@@ -455,7 +460,8 @@ impl Filters {
             && self
                 .genre
                 .is_none_or(|genre| movie.genres.iter().any(|g| g.eq_ignore_ascii_case(genre)))
-            && self.words.iter().all(|word| title.contains(word))
+            && (self.words.iter().all(|word| title.contains(word))
+                || movie.has_actor(&self.words.join(" ")))
     }
 }
 
@@ -491,6 +497,31 @@ mod tests {
         let f = Filters::from_speech("Marco Polo");
         assert_eq!(f.words, ["marco", "polo"]);
         assert_eq!(f.runtime, None);
+    }
+
+    #[test]
+    fn finds_movies_by_actor() {
+        let entry = |title: &str, cast: &[&str]| -> catalog::CatalogEntry {
+            catalog::CatalogEntry {
+                movie: serde_json::from_value(json!({
+                    "id": title, "title": title, "year": null, "runtime_minutes": 100,
+                    "overview": null, "director": null, "cast": cast
+                }))
+                .unwrap(),
+                playback: catalog::Playback::default(),
+            }
+        };
+        let big = entry("Big", &["Tom Hanks", "Elizabeth Perkins"]);
+        let volver = entry("Volver", &["Penélope Cruz"]);
+        for query in ["movies with Tom Hanks", "starring tom hanks", "Hanks"] {
+            let f = Filters::from_speech(query);
+            assert!(f.matches(&big), "{query}");
+            assert!(!f.matches(&volver), "{query}");
+        }
+        assert!(Filters::from_speech("a movie with Penelope Cruz").matches(&volver));
+        assert!(!Filters::from_speech("Tom Hanks under 90 min").matches(&big));
+        // Words must all fit one actor, not two different ones.
+        assert!(!Filters::from_speech("Tom Perkins").matches(&big));
     }
 
     #[test]

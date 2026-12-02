@@ -156,6 +156,7 @@ On iPhone, iPad and Android tablets, add `/tv` to the Home Screen as a web app.
 MediaCave has two MCP connections:
 
 - **Movie discovery** is read-only. It gives the tools `search_movies`, `recommend_movies` and `movie_details`.
+  To find movies with an actor, a client sets the `actor` field of `search_movies` or `recommend_movies`.
 - **Library settings** can read and save folder rules.
 
 ### Movie discovery

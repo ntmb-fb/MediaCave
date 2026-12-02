@@ -341,6 +341,7 @@ async fn movies(State(app): App, Query(query): Query<MoviesQuery>) -> ApiResult<
                         .genres
                         .iter()
                         .any(|g| g.to_ascii_lowercase().contains(&needle))
+                    || c.movie.has_actor(&needle)
             });
         }
         Ok(Json(json!({
@@ -742,6 +743,7 @@ async fn details(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Valu
             "director": entry.movie.director,
             "genres": entry.movie.genres,
             "cast": entry.movie.cast,
+            "cast_photos": entry.movie.cast_photos,
             "series": series_info,
             "next_episode": next_episode,
             "poster": poster_url.or_else(|| backdrop_url.clone()),
@@ -1150,7 +1152,7 @@ fn local_search_answer(
             " The AI provider failed ({error}), so MediaCave used local search. Check the key, model and balance in Library settings → Ask MediaCave."
         )),
         LocalReason::NoAi if ids.is_empty() => reply.push_str(
-            " Local search understands titles, genres, \"unwatched\" and lengths like \"under 1h30min\". For other questions, add an AI provider in Library settings → Ask MediaCave.",
+            " Local search understands titles, actors, genres, \"unwatched\" and lengths like \"under 1h30min\". For other questions, add an AI provider in Library settings → Ask MediaCave.",
         ),
         LocalReason::NoAi => {}
     }
@@ -1247,7 +1249,8 @@ async fn folder(
                     ))
                 })
                 .map_err(internal)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(internal)?
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(internal)?
         };
         let mut items = Vec::new();
         let mut has_more = false;

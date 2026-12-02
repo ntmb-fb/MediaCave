@@ -264,6 +264,11 @@ pub async fn serve(
     }
     let personal = crate::personal::roots();
     crate::importer::start_personal(&personal, db_path)?;
+    crate::personal::start_warmer(
+        db_path,
+        &db_path.with_extension("previews"),
+        personal.clone(),
+    );
     crate::cache::start(db_path, &library)?;
     crate::lg_devmode::start(db_path)?;
     let app = Arc::new(Pilot {
@@ -377,6 +382,7 @@ pub async fn serve(
         .route("/media/subtitle/{id}/{file}", get(subtitle_file))
         .route("/media/poster/{file}", get(poster_file))
         .route("/media/backdrop/{file}", get(backdrop_file))
+        .route("/media/cast/{file}", get(cast_file))
         .route("/media/photo/{album}/{file}", get(photo_file))
         .route("/media/thumbnail/{album}/{file}", get(thumbnail_file))
         .merge(crate::webui::routes())
@@ -478,6 +484,7 @@ fn cache_control(path: &str, status: StatusCode) -> Option<&'static str> {
             || path == "/tv/icon-192.png"
             || path == "/tv/icon-512.png"
             || path.starts_with("/media/album-preview/")
+            || path.starts_with("/media/cast/")
             || path.starts_with("/media/thumbnail/")
             || path.starts_with("/media/photo/"))
     {
@@ -1416,11 +1423,30 @@ async fn backdrop_file(
     artwork_file(app, file, ImageKind::Backdrop, req).await
 }
 
+/// Serves a TMDB cast portrait. The file name is the TMDB profile path
+/// without its leading slash, such as `abc123.jpg`.
+async fn cast_file(State(app): App, Path(file): Path<String>, req: Request) -> ApiResult<Response> {
+    let tmdb_path = format!("/{file}");
+    if !file.ends_with(".jpg") || !tmdb::valid_image_path(&tmdb_path) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let cache = tmdb::cache_file(&app.artwork, ImageKind::Profile, &tmdb_path);
+    static PORTRAITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    crate::personal::cached_jpeg(
+        cache,
+        &PORTRAITS,
+        move |temp| tmdb::fetch_image(&tmdb_path, ImageKind::Profile, temp),
+        req,
+    )
+    .await
+}
+
 fn artwork_path(app: &Pilot, id: &str, kind: ImageKind) -> ApiResult<(Option<String>, PathBuf)> {
     if let Some(files) = app.library.movies.get(id) {
         let path = match kind {
             ImageKind::Poster => &files.poster,
             ImageKind::Backdrop => &files.backdrop,
+            ImageKind::Profile => return Err(StatusCode::NOT_FOUND),
         }
         .clone()
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -1444,6 +1470,7 @@ fn artwork_path(app: &Pilot, id: &str, kind: ImageKind) -> ApiResult<(Option<Str
     let (local_path, tmdb_path) = match kind {
         ImageKind::Poster => (files.poster, files.tmdb_poster),
         ImageKind::Backdrop => (files.backdrop, files.tmdb_backdrop),
+        ImageKind::Profile => return Err(StatusCode::NOT_FOUND),
     };
     if let Some(local) = local_path
         && let Ok(resolved) = crate::importer::resolve(root, &local)
