@@ -8,7 +8,7 @@ For how the server works inside, see [TECHNICAL.md](TECHNICAL.md).
 The image is for Intel (`linux/amd64`) NAS models.
 
 1. In Container Manager, download `ntmb/mediacave:latest`.
-   To pin a release, download a version tag, such as `ntmb/mediacave:1.0.13`.
+   To pin a release, download a version tag, such as `ntmb/mediacave:1.0.14`.
 2. Create a standalone container. Keep the default execution command of the image.
 3. Map local TCP port `8090` to container port `8090`.
 4. Mount your media folders read-only. Use the paths in [Media folders](#media-folders).
