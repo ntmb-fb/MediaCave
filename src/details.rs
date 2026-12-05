@@ -222,7 +222,7 @@ pub(crate) async fn video(
         let mut play = format!(
             "execute:{}/msx/play/{id}?player={}",
             app.base,
-            query.player.name()
+            query.navigation()
         );
         if let Some(key) = query.subtitle.as_ref()
             && files.sidecars.contains_key(key)

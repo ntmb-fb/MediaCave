@@ -90,7 +90,7 @@ def check():
     )
     shield_first = season_pages("android")[0][0]
     buttons = request(action(shield_first))["pages"][0]["items"]
-    assert action(buttons[0]).endswith("player=html5x")
+    assert action(buttons[0]).endswith("player=html5x&shield=true")
     assert buttons[3]["label"] == "Play in VLC" and action(buttons[3]).endswith(
         "player=vlc"
     )

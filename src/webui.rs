@@ -527,7 +527,11 @@ async fn media_info(State(app): App, Path(id): Path<String>) -> ApiResult<Json<V
     Ok(Json(probe_media(&app, &id, &video).await?))
 }
 
-async fn probe_media(app: &Pilot, id: &str, video: &std::path::Path) -> ApiResult<Value> {
+pub(crate) async fn probe_media(
+    app: &Pilot,
+    id: &str,
+    video: &std::path::Path,
+) -> ApiResult<Value> {
     let meta = tokio::fs::metadata(video)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
@@ -583,10 +587,13 @@ async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<
     let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
     let info = probe_media(&app, &id, &video).await?;
     let image_subtitle = crate::mediainfo::has_matching_image_subtitle(&info);
+    let unsupported_audio = crate::mediainfo::needs_external_audio(&info);
     let Some((lang, index)) = crate::mediainfo::preferred_srt(&info) else {
-        return Ok(Json(
-            json!({"subtitle": null, "image_subtitle": image_subtitle}),
-        ));
+        return Ok(Json(json!({
+            "subtitle": null,
+            "image_subtitle": image_subtitle,
+            "unsupported_audio": unsupported_audio,
+        })));
     };
     let permit = SUBTITLE_EXTRACTIONS.acquire().await.map_err(internal)?;
     let captions = app.captions.clone();
@@ -614,6 +621,7 @@ async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<
             })?;
             Ok(Json(json!({
                 "image_subtitle": image_subtitle,
+                "unsupported_audio": unsupported_audio,
                 "subtitle": {
                     "lang": lang,
                     "label": label,
@@ -624,9 +632,11 @@ async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<
         }
         Err(e) => {
             eprintln!("Prepare subtitle for {id}: {e}");
-            Ok(Json(
-                json!({"subtitle": null, "image_subtitle": image_subtitle}),
-            ))
+            Ok(Json(json!({
+                "subtitle": null,
+                "image_subtitle": image_subtitle,
+                "unsupported_audio": unsupported_audio,
+            })))
         }
     }
 }

@@ -150,6 +150,20 @@ pub(crate) fn probe(path: &Path) -> Result<Value> {
     Ok(summarize(&raw))
 }
 
+/// Whether the default audio track uses a format that the Shield's built-in
+/// web player cannot decode (Dolby Digital Plus, TrueHD or any DTS variant).
+pub(crate) fn needs_external_audio(info: &Value) -> bool {
+    let Some(tracks) = info["audio"].as_array() else {
+        return false;
+    };
+    tracks
+        .iter()
+        .find(|track| track["default"] == true)
+        .or_else(|| tracks.first())
+        .and_then(|track| track["codec"].as_str())
+        .is_some_and(|codec| matches!(codec, "eac3" | "truehd" | "mlp" | "dts"))
+}
+
 pub(crate) fn preferred_srt(info: &Value) -> Option<(&'static str, u64)> {
     let tracks = info["subtitles"].as_array()?;
     for lang in ["da", "en", "vi"] {
@@ -246,6 +260,32 @@ pub(crate) fn cache_srt(video: &Path, index: u64, captions: &Path) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_unsupported_default_audio_to_vlc() {
+        let info = |tracks: Value| json!({ "audio": tracks });
+        assert!(needs_external_audio(&info(
+            json!([{"codec": "eac3", "default": true}])
+        )));
+        assert!(needs_external_audio(&info(
+            json!([{"codec": "dts", "default": false}])
+        )));
+        assert!(needs_external_audio(&info(json!([
+            {"codec": "aac", "default": false},
+            {"codec": "truehd", "default": true}
+        ]))));
+        assert!(!needs_external_audio(&info(json!([
+            {"codec": "eac3", "default": false},
+            {"codec": "aac", "default": true}
+        ]))));
+        assert!(!needs_external_audio(&info(
+            json!([{"codec": "ac3", "default": true}])
+        )));
+        assert!(!needs_external_audio(&info(json!([]))));
+        assert!(!needs_external_audio(
+            &json!({"error": "Could not read media info."})
+        ));
+    }
 
     #[test]
     fn summarizes_ffprobe_streams() {

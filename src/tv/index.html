@@ -2126,6 +2126,15 @@ img.q-thumb.loaded{opacity:1}
       return null;
     }).then(function (info) {
       if (!request.isCurrent()) return;
+      if (client === "shield" && info && info.unsupported_audio) {
+        if (previous) {
+          resetWebPlayer();
+          ensureFocus();
+        }
+        toast("Opening VLC for Dolby or DTS audio.");
+        launchVlc(d);
+        return;
+      }
       if (info && info.subtitle) {
         if (info.subtitles) d.subtitles = info.subtitles;
         playHere("Using " + info.subtitle.label + ".", info.subtitle);

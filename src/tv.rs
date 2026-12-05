@@ -868,6 +868,20 @@ async fn play(
     Path(id): Path<String>,
     Query(query): Query<PlayerQuery>,
 ) -> ApiResult<Json<Value>> {
+    // The Shield's built-in web player has no decoder for some Dolby and DTS
+    // formats and plays them silently. Send those titles to VLC, which passes
+    // the audio through untouched.
+    let player = if query.player == Player::Html5x && query.shield {
+        let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
+        let info = crate::webui::probe_media(&app, &id, &video).await?;
+        if crate::mediainfo::needs_external_audio(&info) {
+            Player::Vlc
+        } else {
+            query.player
+        }
+    } else {
+        query.player
+    };
     tokio::task::block_in_place(|| {
         let movie_file = movie_files(&app, &id)?;
         let session = Uuid::new_v4().simple().to_string();
@@ -890,7 +904,7 @@ async fn play(
         let position =
             catalog::begin_playback(&mut db, &app.profile, &id, &session).map_err(internal)?;
         let file_url = asset_url(&app, "movie", &id, &movie_file.video);
-        if query.player == Player::Vlc {
+        if player == Player::Vlc {
             let mut extra = json!({
                 "title": title, "position": (position.max(0.0) * 1000.0).round().min(f64::from(i32::MAX)) as i32,
                 "from_start": position == 0.0, "return_result": true
@@ -960,13 +974,14 @@ async fn play(
             properties.insert(
                 "trigger:complete".into(),
                 json!(format!(
-                    "execute:{}/msx/complete/{id}/{session}?player={}",
+                    "execute:{}/msx/complete/{id}/{session}?player={}{}",
                     app.base,
-                    query.player.name()
+                    player.name(),
+                    if query.shield { "&shield=true" } else { "" }
                 )),
             );
         }
-        let action = if query.player == Player::Html5x {
+        let action = if player == Player::Html5x {
             properties.insert("button:content:icon".into(), json!("tune"));
             properties.insert(
                 "button:content:action".into(),
@@ -1116,7 +1131,7 @@ async fn complete(
             format!(
                 "execute:{}/msx/play/{next}?player={}",
                 app.base,
-                query.player.name()
+                query.navigation()
             )
         } else {
             "player:stop".into()
