@@ -2084,6 +2084,13 @@ img.q-thumb.loaded{opacity:1}
     return -1;
   }
 
+  // Keep in step with needs_external_audio in src/mediainfo.rs.
+  function needsVlcAudio(mi) {
+    var tracks = (mi && mi.audio) || [];
+    var track = tracks.filter(function (t) { return t.default === true; })[0] || tracks[0];
+    return !!track && /^(eac3|truehd|mlp|dts)$/.test(track.codec || "");
+  }
+
   function startPlayback(d) {
     var client = detectClientKey();
     if (client === "web" || client === "mobile") return openWebPlayer(d);
@@ -2122,8 +2129,14 @@ img.q-thumb.loaded{opacity:1}
     }
 
     status("Preparing subtitles…");
-    return api("/tv/api/prepare-subtitle/" + pathId, {}, 85000).catch(function () {
-      return null;
+    var shieldParam = client === "shield" ? "?shield=true" : "";
+    return api("/tv/api/prepare-subtitle/" + pathId + shieldParam, {}, 85000).catch(function () {
+      // Without an answer, the Shield still checks the audio before it plays.
+      // The built-in player plays Dolby Digital Plus, TrueHD and DTS without sound.
+      if (client !== "shield") return null;
+      return api("/tv/api/media-info/" + pathId, undefined, 25000).then(function (mi) {
+        return { unsupported_audio: needsVlcAudio(mi) };
+      }, function () { return null; });
     }).then(function (info) {
       if (!request.isCurrent()) return;
       if (client === "shield" && info && info.unsupported_audio) {

@@ -69,6 +69,11 @@ with tempfile.TemporaryDirectory() as tmp:
                               headers={"Content-Type": "application/json"})
             with urlopen(request, timeout=30) as response:
                 assert json.load(response)["unsupported_audio"] is expected, movie_id
+            # The Shield asks with shield=true and gets the audio answer at once.
+            request = Request(f"{base}/tv/api/prepare-subtitle/{movie_id}?shield=true", data=b"{}",
+                              headers={"Content-Type": "application/json"})
+            with urlopen(request, timeout=30) as response:
+                assert json.load(response)["unsupported_audio"] is expected, movie_id
     finally:
         server.terminate()
         server.wait()

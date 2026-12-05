@@ -583,11 +583,31 @@ pub(crate) async fn probe_media(
     }
 }
 
-async fn prepare_subtitle(State(app): App, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+#[derive(Default, Deserialize)]
+struct PrepareQuery {
+    /// The Shield sends this. It plays Dolby and DTS audio in VLC, and VLC
+    /// reads the subtitles in the file itself.
+    #[serde(default)]
+    shield: bool,
+}
+
+async fn prepare_subtitle(
+    State(app): App,
+    Path(id): Path<String>,
+    Query(query): Query<PrepareQuery>,
+) -> ApiResult<Json<Value>> {
     let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
     let info = probe_media(&app, &id, &video).await?;
     let image_subtitle = crate::mediainfo::has_matching_image_subtitle(&info);
     let unsupported_audio = crate::mediainfo::needs_external_audio(&info);
+    if query.shield && unsupported_audio {
+        // Skip the subtitle extraction. The Shield opens VLC at once.
+        return Ok(Json(json!({
+            "subtitle": null,
+            "image_subtitle": image_subtitle,
+            "unsupported_audio": true,
+        })));
+    }
     let Some((lang, index)) = crate::mediainfo::preferred_srt(&info) else {
         return Ok(Json(json!({
             "subtitle": null,

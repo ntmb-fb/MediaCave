@@ -48,6 +48,9 @@ When you select **Play**, MediaCave prepares one subtitle in this order: Danish,
 - First it uses a text subtitle that is in the video file.
 - If there is none, it uses a saved subtitle or searches a subtitle provider.
 - On the Shield, MediaCave opens VLC for image subtitles. It also opens VLC if the built-in player fails.
+- On the Shield, MediaCave also opens VLC for Dolby Digital Plus (E-AC3), Dolby TrueHD and DTS audio.
+  The built-in player plays these formats without sound. MediaCave checks the default audio track.
+  To send the audio unchanged to your receiver, turn on **Audio → Digital audio output (passthrough)** in VLC.
 
 If a movie has no subtitles, open its Details page and select **Fetch subtitles**.
 MediaCave searches OpenSubtitles first and then Subdl, for Danish, Vietnamese and English.

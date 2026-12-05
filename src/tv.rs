@@ -871,13 +871,19 @@ async fn play(
     // The Shield's built-in web player has no decoder for some Dolby and DTS
     // formats and plays them silently. Send those titles to VLC, which passes
     // the audio through untouched.
+    // A first probe of a large file on the NAS can be slow. Wait a short time
+    // only, and play in the built-in player if the answer is late. The probe
+    // continues in the background and saves its result for the next play.
     let player = if query.player == Player::Html5x && query.shield {
         let video = tokio::task::block_in_place(|| movie_files(&app, &id))?.video;
-        let info = crate::webui::probe_media(&app, &id, &video).await?;
-        if crate::mediainfo::needs_external_audio(&info) {
-            Player::Vlc
-        } else {
-            query.player
+        let probe = tokio::spawn({
+            let (app, id) = (app.clone(), id.clone());
+            async move { crate::webui::probe_media(&app, &id, &video).await }
+        });
+        match tokio::time::timeout(std::time::Duration::from_secs(4), probe).await {
+            Ok(Ok(Ok(info))) if crate::mediainfo::needs_external_audio(&info) => Player::Vlc,
+            Ok(Ok(Err(status))) => return Err(status),
+            _ => query.player,
         }
     } else {
         query.player

@@ -86,6 +86,12 @@ The **Fetch subtitles** button uses OpenSubtitles first and Subdl second.
 MediaCave runs `ffprobe` when a user opens **Media info** or starts playback in the LG or Shield app.
 The probe runs at low priority for up to 20 seconds. MediaCave caches the result in the `media_probe` table.
 
+On the Shield, the probe also selects the player.
+If the default audio track is `eac3`, `truehd`, `mlp` or `dts`, MediaCave plays the title in VLC.
+In Media Station X, `/msx/play` waits at most 4 seconds for a probe that is not cached.
+If the probe is late, the title plays in the built-in player, and the probe result is saved for the next play.
+The `/tv` app sends `shield=true` to `/tv/api/prepare-subtitle`. MediaCave then skips the subtitle extraction for these titles.
+
 The Docker image includes FFmpeg and ImageMagick.
 
 - FFmpeg makes home video previews.
