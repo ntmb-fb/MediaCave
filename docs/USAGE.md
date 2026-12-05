@@ -21,8 +21,9 @@ To sort movies, select **Sort movies**. You can sort by title, release year or d
 In Media Station X, press the menu button on a poster page to find **Sort movies**.
 Movies with no release year come last.
 
-To set how many items show on a page, open **Library settings → Items per page**.
-Choose 4, 8 or 12 for each section. Select **Save display**, then open the section again.
+To set how many items show on a page, open `/settings` and find **Display & Scaling (per device)**.
+For each device, choose 8, 10, 12, 15, 20, 24, 30, 36 or 48 items per page.
+Select **Save device display**, then open the section again.
 
 ## Watch TV shows
 
@@ -133,8 +134,9 @@ See [INSTALL.md](INSTALL.md#library-settings) to connect the client.
 
 ## Change the display size
 
-Open **Settings** and set the display scale for LG TV, NVIDIA Shield, web browser, and phone or tablet.
-Each one has its own value. The smallest value is 25%.
+Open `/settings` and find **Display & Scaling (per device)**.
+Set the UI scale for LG TV, NVIDIA Shield, web browser, and phone or tablet.
+Each device has its own value, from 25% to 150%. Select **Save device display**.
 
 Original titles show in their own language.
 Chinese titles also show the Hán-Việt reading, Japanese titles show Romaji, and Korean titles show Revised Romanization.
